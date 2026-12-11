@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/ytm-core"]
+members = [".", "crates/ytm-core", "crates/ytm-ffi"]
 exclude = ["server", "server/smoke", "lyrics-server"]
 resolver = "3"
 

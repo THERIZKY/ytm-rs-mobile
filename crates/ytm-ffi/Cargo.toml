@@ -1,0 +1,26 @@
+[package]
+name = "ytm-ffi"
+version = "0.4.2"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/grapedjuice/ytm-rs"
+description = "UniFFI bridge exposing ytm-core to Android (Kotlin)"
+
+[lib]
+name = "ytm_ffi"
+crate-type = ["cdylib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+default = []
+cli = ["uniffi/cli"]
+
+[dependencies]
+anyhow = "1.0.104"
+tokio = { version = "1.53.2", features = ["rt-multi-thread"] }
+uniffi = "0.33"
+ytm-core = { path = "../ytm-core" }
