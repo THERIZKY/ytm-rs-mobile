@@ -173,6 +173,35 @@ impl Solver {
     }
 }
 
+impl crate::webmusic::ChallengeSolver for Solver {
+    fn ready(&self) -> bool {
+        Solver::ready(self)
+    }
+
+    fn player<'a>(&'a self, http: &'a reqwest::Client) -> crate::webmusic::BoxFuture<'a, anyhow::Result<crate::webmusic::PlayerVersion>> {
+        Box::pin(async move {
+            let p = Solver::player(self, http).await?;
+            Ok(crate::webmusic::PlayerVersion { id: p.id, sts: p.sts })
+        })
+    }
+
+    fn warm<'a>(&'a self, http: &'a reqwest::Client) -> crate::webmusic::BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(Solver::warm(self, http))
+    }
+
+    fn solve<'a>(
+        &'a self,
+        player: &'a crate::webmusic::PlayerVersion,
+        n: Option<String>,
+        sig: Option<String>,
+    ) -> crate::webmusic::BoxFuture<'a, anyhow::Result<crate::webmusic::SolvedChallenges>> {
+        Box::pin(async move {
+            let p = Player { id: player.id.clone(), sts: player.sts };
+            Solver::solve(self, &p, n, sig).await
+        })
+    }
+}
+
 fn js_err(ctx: &rquickjs::Ctx, e: rquickjs::Error) -> anyhow::Error {
     if matches!(e, rquickjs::Error::Exception) {
         let ex = ctx.catch();

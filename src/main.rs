@@ -29,7 +29,7 @@ mod downloads;
 mod hotkeys;
 mod images;
 mod jam;
-mod innertube;
+pub use ytm_core::innertube;
 mod jsc;
 mod lastfm;
 mod scrobble_store;
@@ -39,8 +39,7 @@ mod login;
 mod link;
 mod listenbrainz;
 mod locale;
-mod lyrics;
-mod lyrics_cache;
+pub use ytm_core::{lyrics, lyrics_cache};
 #[cfg(target_os = "macos")]
 mod macos;
 mod m4a;
@@ -66,11 +65,11 @@ mod turnstile;
 mod ui;
 mod update;
 mod video;
-mod webmusic;
+pub use ytm_core::webmusic;
 mod ytdlp;
-mod ytm;
-mod vault;
-mod ytmapi;
+pub use ytm_core::ytm;
+pub use ytm_core::vault;
+pub use ytm_core::ytmapi;
 
 use std::sync::{Arc, OnceLock};
 
@@ -523,15 +522,7 @@ pub fn wayland_session() -> bool {
     WAYLAND.get().is_some_and(|w| w.0)
 }
 
-/// Milliseconds since 1970, by the system clock (0 should it be set before then).
-pub fn unix_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-/// Seconds since 1970, by the system clock.
-pub fn unix_secs() -> u64 {
-    unix_ms() / 1000
-}
+pub use ytm_core::{unix_ms, unix_secs};
 
 /// This run's window is a Wayland one (known before the window exists).
 pub fn wayland_window() -> bool {

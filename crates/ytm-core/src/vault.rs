@@ -5,15 +5,18 @@
 //! A credential holds at most 2,560 bytes and a Google cookie is close to that, so a
 //! secret is split over numbered entries: `name`, `name #2`, `name #3`, …
 //! Linux without a Secret Service running, a Keychain that refuses, and other
-//! systems keep the secret in a file only this user can read, in the data folder.
+//! systems (including Android or builds without the `keyring` feature) keep the secret
+//! in a file only this user can read, in the data folder.
 
 use std::path::Path;
 
+#[cfg(all(feature = "keyring", any(windows, target_os = "linux", target_os = "macos")))]
 const SERVICE: &str = "ytm-rs";
 
 /// The credential names for `name`, scoped to the data folder when it isn't the
 /// default one (`YTM_DATA_DIR` dev profiles, tests), so those never share or touch
 /// the real sign-ins.
+#[cfg(feature = "keyring")]
 fn key(name: &str, data_dir: &Path) -> String {
     let default = directories::ProjectDirs::from("", "", "ytm-rs").map(|d| d.data_dir().to_path_buf());
     if default.as_deref() == Some(data_dir) {
@@ -23,7 +26,12 @@ fn key(name: &str, data_dir: &Path) -> String {
     }
 }
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(not(feature = "keyring"))]
+fn key(name: &str, _data_dir: &Path) -> String {
+    name.to_owned()
+}
+
+#[cfg(all(feature = "keyring", any(windows, target_os = "linux", target_os = "macos")))]
 mod store {
     /// Credential Manager's limit on one secret. Secrets written in parts are read back
     /// by this size everywhere, so those saved in parts by earlier versions still load.
@@ -104,7 +112,7 @@ mod store {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(all(feature = "keyring", windows)))]
 mod file {
     use std::path::{Path, PathBuf};
 
@@ -124,6 +132,7 @@ mod file {
 
     pub fn set(key: &str, dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
         use std::io::Write;
+        #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt;
         // Beside it and renamed over it: the sign-in is saved again with every cookie
         // Google sends, and a crash in the middle of writing it in place left an empty
@@ -131,11 +140,11 @@ mod file {
         let path = path(key, dir);
         let tmp = path.with_extension("secret.tmp");
         let _one = one_at_a_time();
-        let saved = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let saved = opts
             .open(&tmp)
             .and_then(|mut f| {
                 f.write_all(secret)?;
@@ -168,15 +177,15 @@ mod file {
     }
 }
 
-/// The store everywhere but Windows: the Keychain on macOS or the Secret Service on
-/// Linux when one answers, otherwise the file in `dir`.
-#[cfg(not(windows))]
+/// The store everywhere but Windows-with-keyring: the Keychain on macOS or the Secret
+/// Service on Linux when enabled and available, otherwise the file in `dir`.
+#[cfg(not(all(feature = "keyring", windows)))]
 mod either {
     use std::path::Path;
 
     /// Tests leave the desktop's keyring alone unless asked (`YTM_TEST_KEYRING=1`): a
     /// locked one doesn't refuse, it waits on its unlock prompt, and the test run with it.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(feature = "keyring", any(target_os = "linux", target_os = "macos")))]
     pub fn use_store() -> bool {
         !cfg!(test) || std::env::var_os("YTM_TEST_KEYRING").is_some()
     }
@@ -190,7 +199,7 @@ mod either {
         if let Ok(Some(s)) = in_file {
             return Ok(Some(s));
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(all(feature = "keyring", any(target_os = "linux", target_os = "macos")))]
         if use_store() {
             match super::store::get(key) {
                 Ok(Some(s)) => return Ok(Some(s)),
@@ -202,7 +211,7 @@ mod either {
     }
 
     pub fn set(key: &str, dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(all(feature = "keyring", any(target_os = "linux", target_os = "macos")))]
         if use_store() {
             match super::store::set(key, secret) {
                 // Saved in the keyring: drop any copy an earlier run left in a file.
@@ -214,7 +223,7 @@ mod either {
     }
 
     pub fn delete(key: &str, dir: &Path) -> anyhow::Result<()> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(all(feature = "keyring", any(target_os = "linux", target_os = "macos")))]
         if use_store()
             && let Err(e) = super::store::delete(key)
         {
@@ -224,11 +233,11 @@ mod either {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(all(feature = "keyring", windows)))]
 use either as backend;
 
 /// Windows has only the Credential Manager; the data folder is just part of the key.
-#[cfg(windows)]
+#[cfg(all(feature = "keyring", windows))]
 mod backend {
     use std::path::Path;
 
@@ -261,7 +270,7 @@ pub fn delete(name: &str, data_dir: &Path) {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, feature = "keyring", windows))]
 mod tests {
     #[test]
     fn round_trip_across_chunks() {
@@ -276,7 +285,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, feature = "keyring", windows))]
 mod stress {
     #[test]
     #[ignore]
@@ -315,7 +324,10 @@ mod unix_tests {
             super::set("test", &dir, &secret).unwrap();
             assert_eq!(super::get("test", &dir).unwrap(), secret, "{len} bytes");
         }
+        #[cfg(feature = "keyring")]
         let in_keyring = super::either::use_store() && super::store::get(&super::key("test", &dir)).ok().flatten().is_some();
+        #[cfg(not(feature = "keyring"))]
+        let in_keyring = false;
         let files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).collect();
         // Exactly one copy: in the keyring, or in an owner-only file.
         if in_keyring {
@@ -357,6 +369,7 @@ mod unix_tests {
     /// A save the keyring refused went to a file, and the keyring kept the one before.
     /// The file's is the one that loads, and once the keyring takes a save again the file
     /// goes. In the desktop's keyring, so only when asked: `YTM_TEST_KEYRING=1 cargo test vault`
+    #[cfg(feature = "keyring")]
     #[test]
     fn a_save_the_keyring_refused_wins_over_its_older_copy() {
         if !super::either::use_store() {
@@ -385,6 +398,7 @@ mod unix_tests {
     /// A secret an earlier version saved in parts still loads, and the next save puts it
     /// in one entry and removes the old parts. In the desktop's keyring, so only when asked:
     /// `YTM_TEST_KEYRING=1 cargo test vault`
+    #[cfg(feature = "keyring")]
     #[test]
     fn parts_from_earlier_versions() {
         if !super::either::use_store() {

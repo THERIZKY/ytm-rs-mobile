@@ -1,0 +1,46 @@
+[package]
+name = "ytm-core"
+version = "0.4.2"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/grapedjuice/ytm-rs"
+description = "Headless YouTube Music core library (InnerTube, search, stream resolver, lyrics)"
+
+[features]
+default = ["tls-rustls"]
+tls-rustls = ["reqwest/rustls-tls"]
+tls-native = ["reqwest/default-tls"]
+keyring = ["dep:keyring", "dep:directories"]
+
+[dependencies]
+anyhow = "1.0.104"
+base64 = "0.22.1"
+directories = { version = "6.0.0", optional = true }
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+localzone = "0.3.1"
+log = "0.4.34"
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "socks"] }
+roxmltree = "0.21.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sha1 = "0.10.7"
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+unicode-normalization = "0.1.26"
+url = "2.5.8"
+uuid = { version = "1.27", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1.53.2", features = ["test-util"] }

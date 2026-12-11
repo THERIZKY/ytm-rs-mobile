@@ -1,3 +1,8 @@
+[workspace]
+members = [".", "crates/ytm-core"]
+exclude = ["server", "server/smoke", "lyrics-server"]
+resolver = "3"
+
 [package]
 name = "ytm-rs"
 version = "0.4.2"
@@ -7,6 +12,7 @@ repository = "https://github.com/grapedjuice/ytm-rs"
 description = "Native YouTube Music client"
 
 [dependencies]
+ytm-core = { path = "crates/ytm-core", default-features = false, features = ["tls-native", "keyring"] }
 anyhow = "1.0.104"
 base64 = "0.22.1"
 bytes = "1.12.1"
@@ -19,7 +25,6 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 egui_extras = { version = "0.37.0", default-features = false, features = ["image"] }
 env_logger = { version = "0.11.11", default-features = false, features = ["humantime"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-localzone = "0.3.1"
 log = "0.4.34"
 memmap2 = "0.9.11"
 raw-window-handle = "0.6"
@@ -27,7 +32,6 @@ reqwest = { version = "0.12", default-features = false, features = ["default-tls
 rubato = "5.1.0"
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "symphonia-aac", "symphonia-isomp4", "symphonia-mp3"] }
 rquickjs = "0.14.0"
-roxmltree = "0.21.1"
 serde = { version = "1.0.229", features = ["derive"] }
 skrifa = "0.44.0"
 # Music videos: YouTube's H.264, decoded on the CPU. Built from source; faster with nasm installed.
@@ -64,8 +68,6 @@ global-hotkey = "0.9"
 fluent-templates = "0.15.1"
 # The system's languages, for the default one.
 sys-locale = "0.3.2"
-# The lyrics cache's files (lyrics_cache.rs); already built for zip.
-flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 # Node.js for yt-dlp, fetched when a song first needs it (node.rs): the binary out of
 # nodejs.org's .zip (Windows) or .tar.xz (macOS, Linux).
 zip = { version = "9.8.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -91,13 +93,9 @@ crc32fast = "1.5.2"
 uuid = { version = "1.27", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-# Windows Credential Manager, for the Google and Spotify sign-ins.
-keyring = { version = "3.6.3", features = ["windows-native"] }
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The Secret Service (GNOME Keyring, KWallet) for the sign-ins.
-keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
 # The tray icon needs GTK running on a thread of its own.
 gtk = "0.18"
 # Keeping the computer awake while playing (awake.rs); souvlaki's MPRIS uses it already.
@@ -108,8 +106,6 @@ x11rb = { version = "0.13.2", default-features = false, features = ["screensaver
 openssl = { version = "0.10", features = ["vendored"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The login Keychain for the sign-ins.
-keyring = { version = "3.6.3", features = ["apple-native"] }
 # The traffic lights on the app's own top row (ui/titlebar.rs), the Dock icon (dock_icon.rs),
 # and the menu bar and the Dock's reopen (macos.rs).
 objc2 = "0.6"

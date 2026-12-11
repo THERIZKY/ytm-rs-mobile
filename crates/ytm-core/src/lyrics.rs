@@ -389,10 +389,14 @@ pub fn copy_text(l: &Lyrics) -> String {
 
 // ------------------------------------------------------------------- API client
 
+/// Platform-supplied Turnstile challenge handler (desktop webview for `YTM_LYRICS_DIRECT`).
+pub type TurnstileFn = std::sync::Arc<dyn Fn(PathBuf) -> anyhow::Result<String> + Send + std::marker::Sync>;
+
 pub struct Client {
     http: reqwest::Client,
     jwt_file: PathBuf,
     webview_profile: PathBuf,
+    turnstile: Option<TurnstileFn>,
     jwt: tokio::sync::Mutex<Option<String>>,
     /// When the Turnstile challenge last failed; it isn't retried for a while, so
     /// every new song doesn't start another WebView2.
@@ -438,12 +442,19 @@ impl Client {
             http,
             jwt_file,
             webview_profile: data_dir.join("webview-lyrics"),
+            turnstile: None,
             jwt: tokio::sync::Mutex::new(cached),
             challenge_failed: Default::default(),
             proxy_down: Default::default(),
             recent: Default::default(),
             disk,
         }
+    }
+
+    /// Attach a Turnstile challenge provider for `YTM_LYRICS_DIRECT` fallback on desktop.
+    pub fn with_turnstile(mut self, f: TurnstileFn) -> Self {
+        self.turnstile = Some(f);
+        self
     }
 
     /// Every source's lyrics for a song: the Better Lyrics stream, Unison and `youtube`
@@ -727,8 +738,11 @@ impl Client {
         if self.challenge_failed.lock().unwrap().is_some_and(|at| at.elapsed() < CHALLENGE_RETRY) {
             anyhow::bail!("lyrics verification failed recently; retrying later");
         }
+        let Some(obtain) = self.turnstile.clone() else {
+            anyhow::bail!("Turnstile verification is not available on this platform");
+        };
         let profile = self.webview_profile.clone();
-        let turnstile = match tokio::task::spawn_blocking(move || crate::turnstile::obtain(profile)).await? {
+        let turnstile = match tokio::task::spawn_blocking(move || obtain(profile)).await? {
             Ok(t) => t,
             Err(e) => {
                 *self.challenge_failed.lock().unwrap() = Some(std::time::Instant::now());

@@ -103,6 +103,7 @@ pub fn init(picked: Option<&str>) {
     let lang = resolve(picked);
     log::info!("language: {lang}");
     let _ = ACTIVE.set(Active { lang, pseudo: std::env::var_os(PSEUDO).is_some() });
+    ytm_core::i18n::set_translator(text, format_core);
 }
 
 /// The language a start with `picked` shows (see [`init`]).
@@ -215,6 +216,21 @@ pub fn format(id: &'static str, args: &[(&'static str, FluentValue<'_>)]) -> Str
     shown(lookup(active().lang, id, Some(&args)))
 }
 
+/// Bridge for `ytm_core::i18n::set_translator`.
+fn format_core(id: &'static str, args: &[(&'static str, ytm_core::i18n::Arg<'_>)]) -> String {
+    let args: FluentArgs = args
+        .iter()
+        .map(|(k, v)| {
+            let val = match v {
+                ytm_core::i18n::Arg::Str(s) => FluentValue::from(*s),
+                ytm_core::i18n::Arg::Num(n) => FluentValue::from(*n),
+            };
+            (*k, val)
+        })
+        .collect();
+    shown(lookup(active().lang, id, Some(&args)))
+}
+
 /// For `tr!`: a variable's value.
 pub fn arg<'a>(v: impl Into<FluentValue<'a>>) -> FluentValue<'a> {
     v.into()
@@ -270,7 +286,9 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut out);
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        walk(&manifest.join("src"), &mut out);
+        walk(&manifest.join("crates/ytm-core/src"), &mut out);
         // The Song info pickers construct their IDs from the offered service codes.
         out.extend(crate::locale::LANGUAGES.iter().map(|l| (format!("content-language-{}", l.0.to_ascii_lowercase()), "src/locale.rs".to_owned())));
         out.extend(crate::locale::COUNTRIES.iter().map(|c| (format!("content-country-{}", c.0.to_ascii_lowercase()), "src/locale.rs".to_owned())));

@@ -36,7 +36,7 @@ pub struct Api {
     /// See [`Api::epoch`].
     epoch: std::sync::atomic::AtomicU64,
     /// IANA time zone and its current UTC offset in minutes.
-    tz: (String, i32),
+    tz: RwLock<(String, i32)>,
     /// Through a proxy, where it connects from was checked this run (a cached visitor
     /// ID may be from another address), and whether YouTube Music is offered there.
     checked: std::sync::atomic::AtomicBool,
@@ -76,6 +76,11 @@ impl std::error::Error for Unavailable {}
 
 impl Api {
     pub fn new(data_dir: &Path) -> Self {
+        Self::with_time_zone(data_dir, local_tz())
+    }
+
+    /// Construct an API client with an explicit `(iana_name, utc_offset_minutes)` time zone.
+    pub fn with_time_zone(data_dir: &Path, tz: (String, i32)) -> Self {
         let file = data_dir.join("ytmapi.json");
         let web = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Web>(&b).ok());
         Self {
@@ -83,7 +88,7 @@ impl Api {
             web: tokio::sync::Mutex::new(web),
             account: RwLock::new(Session::load(data_dir).map(Arc::new)),
             epoch: Default::default(),
-            tz: local_tz(),
+            tz: RwLock::new(tz),
             checked: Default::default(),
             unavailable: Default::default(),
             failed_at: Default::default(),
@@ -94,6 +99,10 @@ impl Api {
             restricted: Default::default(),
             locale: Default::default(),
         }
+    }
+
+    pub fn set_time_zone(&self, name: String, utc_offset_minutes: i32) {
+        *self.tz.write().unwrap() = (name, utc_offset_minutes);
     }
 
     /// Restricted Mode: YouTube leaves out explicit songs and what else it finds mature.
@@ -465,6 +474,7 @@ impl Api {
         let shared = self.locale();
         let named = |key: &str| body["context"]["client"][key].as_str().map(str::to_owned);
         let (hl, gl) = (named("hl").unwrap_or_else(|| shared.hl.to_owned()), named("gl").unwrap_or_else(|| shared.gl.to_owned()));
+        let (tz_name, tz_offset) = self.tz.read().unwrap().clone();
         payload["context"] = json!({
             "client": {
                 "clientName": "WEB_REMIX",
@@ -474,8 +484,8 @@ impl Api {
                 "visitorData": web.visitor_data,
                 "hl": hl,
                 "gl": gl,
-                "timeZone": self.tz.0,
-                "utcOffsetMinutes": self.tz.1,
+                "timeZone": tz_name,
+                "utcOffsetMinutes": tz_offset,
             },
             "request": {"useSsl": true},
             "user": {"lockedSafetyMode": false},

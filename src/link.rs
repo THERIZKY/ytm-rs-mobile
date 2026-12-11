@@ -55,16 +55,7 @@ fn parse_one(word: &str) -> Option<Link> {
 
 /// The page of a browse id.
 pub fn page(id: &str) -> Option<Target> {
-    if !is_id(id) {
-        return None;
-    }
-    let owned = id.to_owned();
-    match id {
-        _ if id.starts_with("MPRE") => Some(Target::Album(owned)),
-        _ if id.starts_with("UC") => Some(Target::Artist(owned)),
-        _ if id.starts_with("MPSP") => Some(Target::Playlist(owned)),
-        _ => id.strip_prefix("VL").map(|list| Target::Playlist(list.to_owned())),
-    }
+    crate::model::browse_target(id)
 }
 
 /// What a playlist's id is a link to.

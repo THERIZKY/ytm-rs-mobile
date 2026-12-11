@@ -7,7 +7,9 @@
 //! otherwise googlevideo cuts the stream off after about 1 MiB.
 //! Mirrors yt-dlp's `web_music` client; update together if YouTube changes it.
 
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
@@ -16,7 +18,28 @@ use sha1::{Digest, Sha1};
 
 use crate::innertube::{Stream, Want};
 use crate::locale::ENGLISH;
-use crate::jsc::Solver;
+
+/// Identified YouTube web player version and signature timestamp (`sts`).
+#[derive(Clone, Debug)]
+pub struct PlayerVersion {
+    pub id: String,
+    pub sts: u32,
+}
+
+/// Solved `(n, sig)` challenge parameters returned by [`ChallengeSolver::solve`].
+pub type SolvedChallenges = (Option<String>, Option<String>);
+
+/// Boxed `Send` future returned by async trait methods.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Solves `n` and `sig` challenges on signed-in web player stream URLs.
+/// Desktop supplies its embedded QuickJS solver; headless/mobile callers omit it.
+pub trait ChallengeSolver: Send + Sync {
+    fn ready(&self) -> bool;
+    fn player<'a>(&'a self, http: &'a reqwest::Client) -> BoxFuture<'a, anyhow::Result<PlayerVersion>>;
+    fn warm<'a>(&'a self, http: &'a reqwest::Client) -> BoxFuture<'a, anyhow::Result<()>>;
+    fn solve<'a>(&'a self, player: &'a PlayerVersion, n: Option<String>, sig: Option<String>) -> BoxFuture<'a, anyhow::Result<SolvedChallenges>>;
+}
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const VERSION: &str = "1.20260707.12.00";
@@ -407,13 +430,13 @@ impl Session {
     /// The first lookup after a new player version waits while `solver` prepares it
     /// (~5 s, once for each version); that's bounded by the download's read timeout and
     /// the solver's own time limit, and a failure isn't retried for 10 minutes.
-    pub async fn feed(&self, http: &reqwest::Client, solver: &Solver, video_id: &str) -> anyhow::Result<Option<Feed>> {
+    pub async fn feed(&self, http: &reqwest::Client, solver: &dyn ChallengeSolver, video_id: &str) -> anyhow::Result<Option<Feed>> {
         let player = solver.player(http).await?;
         feed_of(&self.player(http, video_id, player.sts).await?)
     }
 
     /// The stream `pick_format` takes for `want`.
-    pub async fn audio_stream(&self, http: &reqwest::Client, solver: &Solver, video_id: &str, want: Want) -> anyhow::Result<Audio> {
+    pub async fn audio_stream(&self, http: &reqwest::Client, solver: &dyn ChallengeSolver, video_id: &str, want: Want) -> anyhow::Result<Audio> {
         let player = solver.player(http).await?;
         let resp = self.player(http, video_id, player.sts).await?;
         if let Some(feed) = feed_of(&resp)? {

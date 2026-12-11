@@ -59,18 +59,9 @@ fn block_count(total: u64) -> usize {
     if total == 0 { 0 } else { block_of(total - 1) + 1 }
 }
 
-/// What a download fetches.
-pub enum Media {
-    /// One file, in ranges: `FIRST` bytes, then `BLOCK`s.
-    File(String),
-    /// A podcast feed's file on its own server: the same ranges, asked for in a
-    /// `Range` header (googlevideo's `&range=` means nothing there).
-    Feed(String),
-    /// An HLS playlist's segments, one block each.
-    Segments(Vec<String>),
-    /// HLS segments carrying audio and video in MPEG-TS. Only the AAC is buffered.
-    TransportStream(Vec<String>),
-}
+pub use ytm_core::resolver::Media;
+#[cfg(test)]
+pub use ytm_core::resolver::probe_feed;
 
 /// Resolves fresh URLs for the same video and format.
 pub type Refresh = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = anyhow::Result<Media>> + Send>> + Send + Sync>;
@@ -741,25 +732,6 @@ async fn fetch(http: &reqwest::Client, url: &str, ua: &str, range: Range) -> any
         anyhow::ensure!(buf.len() as u64 == expect, "short read: {} of {expect} bytes", buf.len());
     }
     Ok(buf.freeze())
-}
-
-/// Where a podcast feed's file ends up after its redirects (trackers, mostly), and its
-/// size: asked with a one-byte range, which also shows the server serves ranges.
-pub async fn probe_feed(http: &reqwest::Client, url: &str, ua: &str) -> anyhow::Result<(String, u64)> {
-    let resp = tokio::time::timeout(STALL, http.get(url).header("User-Agent", ua).header("Range", "bytes=0-0").send())
-        .await
-        .map_err(|_| anyhow::anyhow!("the podcast's server didn't answer"))?
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(reqwest::Error::without_url)?;
-    anyhow::ensure!(resp.status() == reqwest::StatusCode::PARTIAL_CONTENT, "the podcast's server doesn't serve ranges ({})", resp.status());
-    let total = resp
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit_once('/'))
-        .and_then(|(_, t)| t.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("the podcast's server didn't give the file's size"))?;
-    Ok((resp.url().to_string(), total))
 }
 
 pub struct StreamReader {
