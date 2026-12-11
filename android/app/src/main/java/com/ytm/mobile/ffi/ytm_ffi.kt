@@ -733,9 +733,13 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_ytm_ffi_checksum_func_get_artist_details(
+    ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_lyrics(
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_lyrics_detailed(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_func_get_playlist_or_album(
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_radio(
     ): Int
@@ -747,11 +751,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_init_client(
     ): Int
+    external fun uniffi_ytm_ffi_checksum_func_search_all(
+    ): Int
     external fun uniffi_ytm_ffi_checksum_func_search_tracks(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_artist_details(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_lyrics(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_lyrics_detailed(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_playlist_or_album(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_radio(
     ): Int
@@ -760,6 +770,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_stream_url_with_options(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_suggestions(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_ytmclient_search_all(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_search_tracks(
     ): Int
@@ -792,9 +804,13 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_ytm_ffi_fn_constructor_ytmclient_new(`config`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_ytm_ffi_fn_method_ytmclient_get_artist_details(`ptr`: Long,`browseId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_lyrics(`ptr`: Long,`videoId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`artist`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_lyrics_detailed(`ptr`: Long,`videoId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`artist`: RustBuffer.ByValue,`album`: RustBuffer.ByValue,`durationSecs`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_method_ytmclient_get_playlist_or_album(`ptr`: Long,`browseId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_radio(`ptr`: Long,`videoId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -804,11 +820,17 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_suggestions(`ptr`: Long,`input`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_method_ytmclient_search_all(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_search_tracks(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_func_get_artist_details(`browseId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_lyrics(`videoId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`artist`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_lyrics_detailed(`videoId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`artist`: RustBuffer.ByValue,`album`: RustBuffer.ByValue,`durationSecs`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_func_get_playlist_or_album(`browseId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_radio(`videoId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -820,6 +842,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_init_client(`config`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_ytm_ffi_fn_func_search_all(`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_search_tracks(`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_ytm_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
@@ -941,10 +965,16 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_ytm_ffi_checksum_func_get_artist_details() and 0xFFFF) != 7838) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ytm_ffi_checksum_func_get_lyrics() and 0xFFFF) != 29356) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_func_get_lyrics_detailed() and 0xFFFF) != 2140) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_func_get_playlist_or_album() and 0xFFFF) != 39858) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_func_get_radio() and 0xFFFF) != 44393) {
@@ -962,13 +992,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ytm_ffi_checksum_func_init_client() and 0xFFFF) != 30673) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ytm_ffi_checksum_func_search_all() and 0xFFFF) != 57219) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ytm_ffi_checksum_func_search_tracks() and 0xFFFF) != 55865) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_artist_details() and 0xFFFF) != 38981) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_lyrics() and 0xFFFF) != 10727) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_lyrics_detailed() and 0xFFFF) != 40756) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_playlist_or_album() and 0xFFFF) != 8570) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_radio() and 0xFFFF) != 37996) {
@@ -981,6 +1020,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_suggestions() and 0xFFFF) != 40693) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_search_all() and 0xFFFF) != 14662) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_search_tracks() and 0xFFFF) != 41578) {
@@ -1446,9 +1488,13 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
  */
 public interface YtmClientInterface {
     
+    fun `getArtistDetails`(`browseId`: kotlin.String): FfiArtistDetails
+    
     fun `getLyrics`(`videoId`: kotlin.String, `title`: kotlin.String, `artist`: kotlin.String): FfiLyrics
     
     fun `getLyricsDetailed`(`videoId`: kotlin.String, `title`: kotlin.String, `artist`: kotlin.String, `album`: kotlin.String?, `durationSecs`: kotlin.UInt?): FfiLyrics
+    
+    fun `getPlaylistOrAlbum`(`browseId`: kotlin.String): FfiCollectionDetails
     
     fun `getRadio`(`videoId`: kotlin.String, `limit`: kotlin.UInt): List<FfiTrack>
     
@@ -1457,6 +1503,8 @@ public interface YtmClientInterface {
     fun `getStreamUrlWithOptions`(`videoId`: kotlin.String, `preferHls`: kotlin.Boolean): FfiStreamInfo
     
     fun `getSuggestions`(`input`: kotlin.String): List<kotlin.String>
+    
+    fun `searchAll`(`query`: kotlin.String): FfiSearchResults
     
     fun `searchTracks`(`query`: kotlin.String): List<FfiTrack>
     
@@ -1582,6 +1630,21 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface
     }
 
     
+    @Throws(FfiException::class)override fun `getArtistDetails`(`browseId`: kotlin.String): FfiArtistDetails {
+            return FfiConverterTypeFfiArtistDetails.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_ytmclient_get_artist_details(
+        it,
+        
+        FfiConverterString.lower(`browseId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `getLyrics`(`videoId`: kotlin.String, `title`: kotlin.String, `artist`: kotlin.String): FfiLyrics {
             return FfiConverterTypeFfiLyrics.lift(
     callWithHandle {
@@ -1611,6 +1674,21 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface
         FfiConverterString.lower(`artist`),
         FfiConverterOptionalString.lower(`album`),
         FfiConverterOptionalUInt.lower(`durationSecs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `getPlaylistOrAlbum`(`browseId`: kotlin.String): FfiCollectionDetails {
+            return FfiConverterTypeFfiCollectionDetails.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_ytmclient_get_playlist_or_album(
+        it,
+        
+        FfiConverterString.lower(`browseId`),_status)
 }
     }
     )
@@ -1680,6 +1758,21 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface
     
 
     
+    @Throws(FfiException::class)override fun `searchAll`(`query`: kotlin.String): FfiSearchResults {
+            return FfiConverterTypeFfiSearchResults.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_ytmclient_search_all(
+        it,
+        
+        FfiConverterString.lower(`query`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `searchTracks`(`query`: kotlin.String): List<FfiTrack> {
             return FfiConverterSequenceTypeFfiTrack.lift(
     callWithHandle {
@@ -1729,6 +1822,272 @@ public object FfiConverterTypeYtmClient: FfiConverter<YtmClient, Long> {
 
     override fun write(value: YtmClient, buf: ByteBuffer) {
         buf.putLong(lower(value))
+    }
+}
+
+
+
+/**
+ * Compact album / single / EP card returned in search results or artist discographies.
+ */
+data class FfiAlbumItem (
+    var `browseId`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    , 
+    var `subtitle`: kotlin.String
+    , 
+    var `thumbnailUrl`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiAlbumItem: FfiConverterRustBuffer<FfiAlbumItem> {
+    override fun read(buf: ByteBuffer): FfiAlbumItem {
+        return FfiAlbumItem(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiAlbumItem) = (
+            FfiConverterString.allocationSize(value.`browseId`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`subtitle`) +
+            FfiConverterOptionalString.allocationSize(value.`thumbnailUrl`)
+    )
+
+    override fun write(value: FfiAlbumItem, buf: ByteBuffer) {
+            FfiConverterString.write(value.`browseId`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`subtitle`, buf)
+            FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
+    }
+}
+
+
+
+/**
+ * Full artist profile returned by `get_artist_details`.
+ */
+data class FfiArtistDetails (
+    var `browseId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    /**
+     * Formatted monthly audience or subscriber count (e.g. `"253K monthly audience"`).
+     */
+    var `subtitle`: kotlin.String
+    , 
+    /**
+     * Compact subscriber count label (e.g. `"83.1K"`), if reported by YouTube Music.
+     */
+    var `subscribersText`: kotlin.String?
+    , 
+    var `description`: kotlin.String?
+    , 
+    /**
+     * Wide banner image URL for the full-bleed artist hero header.
+     */
+    var `bannerUrl`: kotlin.String?
+    , 
+    /**
+     * Square portrait fallback URL.
+     */
+    var `thumbnailUrl`: kotlin.String?
+    , 
+    var `topSongs`: List<FfiTrack>
+    , 
+    var `albums`: List<FfiAlbumItem>
+    , 
+    var `playlists`: List<FfiPlaylistItem>
+    , 
+    var `similarArtists`: List<FfiArtistItem>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiArtistDetails: FfiConverterRustBuffer<FfiArtistDetails> {
+    override fun read(buf: ByteBuffer): FfiArtistDetails {
+        return FfiArtistDetails(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceTypeFfiTrack.read(buf),
+            FfiConverterSequenceTypeFfiAlbumItem.read(buf),
+            FfiConverterSequenceTypeFfiPlaylistItem.read(buf),
+            FfiConverterSequenceTypeFfiArtistItem.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiArtistDetails) = (
+            FfiConverterString.allocationSize(value.`browseId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`subtitle`) +
+            FfiConverterOptionalString.allocationSize(value.`subscribersText`) +
+            FfiConverterOptionalString.allocationSize(value.`description`) +
+            FfiConverterOptionalString.allocationSize(value.`bannerUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`thumbnailUrl`) +
+            FfiConverterSequenceTypeFfiTrack.allocationSize(value.`topSongs`) +
+            FfiConverterSequenceTypeFfiAlbumItem.allocationSize(value.`albums`) +
+            FfiConverterSequenceTypeFfiPlaylistItem.allocationSize(value.`playlists`) +
+            FfiConverterSequenceTypeFfiArtistItem.allocationSize(value.`similarArtists`)
+    )
+
+    override fun write(value: FfiArtistDetails, buf: ByteBuffer) {
+            FfiConverterString.write(value.`browseId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`subtitle`, buf)
+            FfiConverterOptionalString.write(value.`subscribersText`, buf)
+            FfiConverterOptionalString.write(value.`description`, buf)
+            FfiConverterOptionalString.write(value.`bannerUrl`, buf)
+            FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
+            FfiConverterSequenceTypeFfiTrack.write(value.`topSongs`, buf)
+            FfiConverterSequenceTypeFfiAlbumItem.write(value.`albums`, buf)
+            FfiConverterSequenceTypeFfiPlaylistItem.write(value.`playlists`, buf)
+            FfiConverterSequenceTypeFfiArtistItem.write(value.`similarArtists`, buf)
+    }
+}
+
+
+
+/**
+ * Compact artist card returned in search results or similar-artist shelves.
+ */
+data class FfiArtistItem (
+    var `browseId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `subtitle`: kotlin.String
+    , 
+    var `thumbnailUrl`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiArtistItem: FfiConverterRustBuffer<FfiArtistItem> {
+    override fun read(buf: ByteBuffer): FfiArtistItem {
+        return FfiArtistItem(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiArtistItem) = (
+            FfiConverterString.allocationSize(value.`browseId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`subtitle`) +
+            FfiConverterOptionalString.allocationSize(value.`thumbnailUrl`)
+    )
+
+    override fun write(value: FfiArtistItem, buf: ByteBuffer) {
+            FfiConverterString.write(value.`browseId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`subtitle`, buf)
+            FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
+    }
+}
+
+
+
+/**
+ * Full album or playlist page returned by `get_playlist_or_album`.
+ */
+data class FfiCollectionDetails (
+    var `browseId`: kotlin.String
+    , 
+    var `isAlbum`: kotlin.Boolean
+    , 
+    var `title`: kotlin.String
+    , 
+    var `subtitle`: kotlin.String
+    , 
+    var `description`: kotlin.String?
+    , 
+    var `thumbnailUrl`: kotlin.String?
+    , 
+    var `tracks`: List<FfiTrack>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiCollectionDetails: FfiConverterRustBuffer<FfiCollectionDetails> {
+    override fun read(buf: ByteBuffer): FfiCollectionDetails {
+        return FfiCollectionDetails(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceTypeFfiTrack.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiCollectionDetails) = (
+            FfiConverterString.allocationSize(value.`browseId`) +
+            FfiConverterBoolean.allocationSize(value.`isAlbum`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`subtitle`) +
+            FfiConverterOptionalString.allocationSize(value.`description`) +
+            FfiConverterOptionalString.allocationSize(value.`thumbnailUrl`) +
+            FfiConverterSequenceTypeFfiTrack.allocationSize(value.`tracks`)
+    )
+
+    override fun write(value: FfiCollectionDetails, buf: ByteBuffer) {
+            FfiConverterString.write(value.`browseId`, buf)
+            FfiConverterBoolean.write(value.`isAlbum`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`subtitle`, buf)
+            FfiConverterOptionalString.write(value.`description`, buf)
+            FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
+            FfiConverterSequenceTypeFfiTrack.write(value.`tracks`, buf)
     }
 }
 
@@ -1819,7 +2178,15 @@ data class FfiLyricLine (
     , 
     var `parts`: List<FfiLyricPart>
     , 
+    var `agent`: kotlin.String?
+    , 
     var `instrumental`: kotlin.Boolean
+    , 
+    var `romanization`: kotlin.String?
+    , 
+    var `timedRoman`: List<FfiLyricPart>
+    , 
+    var `translations`: List<FfiLyricTranslation>
     
 ){
     
@@ -1840,7 +2207,11 @@ public object FfiConverterTypeFfiLyricLine: FfiConverterRustBuffer<FfiLyricLine>
             FfiConverterInt.read(buf),
             FfiConverterString.read(buf),
             FfiConverterSequenceTypeFfiLyricPart.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceTypeFfiLyricPart.read(buf),
+            FfiConverterSequenceTypeFfiLyricTranslation.read(buf),
         )
     }
 
@@ -1849,7 +2220,11 @@ public object FfiConverterTypeFfiLyricLine: FfiConverterRustBuffer<FfiLyricLine>
             FfiConverterInt.allocationSize(value.`durMs`) +
             FfiConverterString.allocationSize(value.`text`) +
             FfiConverterSequenceTypeFfiLyricPart.allocationSize(value.`parts`) +
-            FfiConverterBoolean.allocationSize(value.`instrumental`)
+            FfiConverterOptionalString.allocationSize(value.`agent`) +
+            FfiConverterBoolean.allocationSize(value.`instrumental`) +
+            FfiConverterOptionalString.allocationSize(value.`romanization`) +
+            FfiConverterSequenceTypeFfiLyricPart.allocationSize(value.`timedRoman`) +
+            FfiConverterSequenceTypeFfiLyricTranslation.allocationSize(value.`translations`)
     )
 
     override fun write(value: FfiLyricLine, buf: ByteBuffer) {
@@ -1857,7 +2232,11 @@ public object FfiConverterTypeFfiLyricLine: FfiConverterRustBuffer<FfiLyricLine>
             FfiConverterInt.write(value.`durMs`, buf)
             FfiConverterString.write(value.`text`, buf)
             FfiConverterSequenceTypeFfiLyricPart.write(value.`parts`, buf)
+            FfiConverterOptionalString.write(value.`agent`, buf)
             FfiConverterBoolean.write(value.`instrumental`, buf)
+            FfiConverterOptionalString.write(value.`romanization`, buf)
+            FfiConverterSequenceTypeFfiLyricPart.write(value.`timedRoman`, buf)
+            FfiConverterSequenceTypeFfiLyricTranslation.write(value.`translations`, buf)
     }
 }
 
@@ -1909,6 +2288,47 @@ public object FfiConverterTypeFfiLyricPart: FfiConverterRustBuffer<FfiLyricPart>
             FfiConverterInt.write(value.`durMs`, buf)
             FfiConverterString.write(value.`text`, buf)
             FfiConverterBoolean.write(value.`isBackground`, buf)
+    }
+}
+
+
+
+/**
+ * Translation shipped with a lyric line, tagged by language code.
+ */
+data class FfiLyricTranslation (
+    var `language`: kotlin.String
+    , 
+    var `text`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiLyricTranslation: FfiConverterRustBuffer<FfiLyricTranslation> {
+    override fun read(buf: ByteBuffer): FfiLyricTranslation {
+        return FfiLyricTranslation(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiLyricTranslation) = (
+            FfiConverterString.allocationSize(value.`language`) +
+            FfiConverterString.allocationSize(value.`text`)
+    )
+
+    override fun write(value: FfiLyricTranslation, buf: ByteBuffer) {
+            FfiConverterString.write(value.`language`, buf)
+            FfiConverterString.write(value.`text`, buf)
     }
 }
 
@@ -2023,6 +2443,113 @@ public object FfiConverterTypeFfiLyricsSource: FfiConverterRustBuffer<FfiLyricsS
 
 
 /**
+ * Compact playlist card returned in search results or artist pages.
+ */
+data class FfiPlaylistItem (
+    var `browseId`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    , 
+    var `subtitle`: kotlin.String
+    , 
+    var `thumbnailUrl`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPlaylistItem: FfiConverterRustBuffer<FfiPlaylistItem> {
+    override fun read(buf: ByteBuffer): FfiPlaylistItem {
+        return FfiPlaylistItem(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPlaylistItem) = (
+            FfiConverterString.allocationSize(value.`browseId`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`subtitle`) +
+            FfiConverterOptionalString.allocationSize(value.`thumbnailUrl`)
+    )
+
+    override fun write(value: FfiPlaylistItem, buf: ByteBuffer) {
+            FfiConverterString.write(value.`browseId`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`subtitle`, buf)
+            FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
+    }
+}
+
+
+
+/**
+ * Categorized search response mirroring YouTube Music Mobile.
+ */
+data class FfiSearchResults (
+    var `topResult`: FfiTopResult?
+    , 
+    var `songs`: List<FfiTrack>
+    , 
+    var `artists`: List<FfiArtistItem>
+    , 
+    var `albums`: List<FfiAlbumItem>
+    , 
+    var `playlists`: List<FfiPlaylistItem>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSearchResults: FfiConverterRustBuffer<FfiSearchResults> {
+    override fun read(buf: ByteBuffer): FfiSearchResults {
+        return FfiSearchResults(
+            FfiConverterOptionalTypeFfiTopResult.read(buf),
+            FfiConverterSequenceTypeFfiTrack.read(buf),
+            FfiConverterSequenceTypeFfiArtistItem.read(buf),
+            FfiConverterSequenceTypeFfiAlbumItem.read(buf),
+            FfiConverterSequenceTypeFfiPlaylistItem.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSearchResults) = (
+            FfiConverterOptionalTypeFfiTopResult.allocationSize(value.`topResult`) +
+            FfiConverterSequenceTypeFfiTrack.allocationSize(value.`songs`) +
+            FfiConverterSequenceTypeFfiArtistItem.allocationSize(value.`artists`) +
+            FfiConverterSequenceTypeFfiAlbumItem.allocationSize(value.`albums`) +
+            FfiConverterSequenceTypeFfiPlaylistItem.allocationSize(value.`playlists`)
+    )
+
+    override fun write(value: FfiSearchResults, buf: ByteBuffer) {
+            FfiConverterOptionalTypeFfiTopResult.write(value.`topResult`, buf)
+            FfiConverterSequenceTypeFfiTrack.write(value.`songs`, buf)
+            FfiConverterSequenceTypeFfiArtistItem.write(value.`artists`, buf)
+            FfiConverterSequenceTypeFfiAlbumItem.write(value.`albums`, buf)
+            FfiConverterSequenceTypeFfiPlaylistItem.write(value.`playlists`, buf)
+    }
+}
+
+
+
+/**
  * Playable audio stream URL and required HTTP metadata for ExoPlayer.
  */
 data class FfiStreamInfo (
@@ -2103,7 +2630,90 @@ public object FfiConverterTypeFfiStreamInfo: FfiConverterRustBuffer<FfiStreamInf
 
 
 /**
- * Song metadata returned from search or radio.
+ * Top Result card returned at the top of categorized search results.
+ */
+data class FfiTopResult (
+    var `kind`: FfiTopResultKind
+    , 
+    /**
+     * Browse ID (`UC...`, `MPRE...`, `PL...`, etc.) for artists, albums, and playlists.
+     */
+    var `browseId`: kotlin.String?
+    , 
+    /**
+     * Video ID for song top results.
+     */
+    var `videoId`: kotlin.String?
+    , 
+    var `title`: kotlin.String
+    , 
+    var `subtitle`: kotlin.String
+    , 
+    var `thumbnailUrl`: kotlin.String?
+    , 
+    /**
+     * Full track payload when `kind == Song`.
+     */
+    var `track`: FfiTrack?
+    , 
+    /**
+     * Featured songs embedded inside the Top Result card (e.g. top songs for an artist).
+     */
+    var `featuredTracks`: List<FfiTrack>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiTopResult: FfiConverterRustBuffer<FfiTopResult> {
+    override fun read(buf: ByteBuffer): FfiTopResult {
+        return FfiTopResult(
+            FfiConverterTypeFfiTopResultKind.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeFfiTrack.read(buf),
+            FfiConverterSequenceTypeFfiTrack.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiTopResult) = (
+            FfiConverterTypeFfiTopResultKind.allocationSize(value.`kind`) +
+            FfiConverterOptionalString.allocationSize(value.`browseId`) +
+            FfiConverterOptionalString.allocationSize(value.`videoId`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`subtitle`) +
+            FfiConverterOptionalString.allocationSize(value.`thumbnailUrl`) +
+            FfiConverterOptionalTypeFfiTrack.allocationSize(value.`track`) +
+            FfiConverterSequenceTypeFfiTrack.allocationSize(value.`featuredTracks`)
+    )
+
+    override fun write(value: FfiTopResult, buf: ByteBuffer) {
+            FfiConverterTypeFfiTopResultKind.write(value.`kind`, buf)
+            FfiConverterOptionalString.write(value.`browseId`, buf)
+            FfiConverterOptionalString.write(value.`videoId`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`subtitle`, buf)
+            FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
+            FfiConverterOptionalTypeFfiTrack.write(value.`track`, buf)
+            FfiConverterSequenceTypeFfiTrack.write(value.`featuredTracks`, buf)
+    }
+}
+
+
+
+/**
+ * Song metadata returned from search, radio, artist pages, or collections.
  */
 data class FfiTrack (
     var `id`: kotlin.String
@@ -2431,6 +3041,45 @@ public object FfiConverterTypeFfiStreamKind: FfiConverterRustBuffer<FfiStreamKin
 
 
 
+/**
+ * Entity type represented by a search Top Result card.
+ */
+
+enum class FfiTopResultKind {
+    
+    ARTIST,
+    ALBUM,
+    PLAYLIST,
+    SONG;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiTopResultKind: FfiConverterRustBuffer<FfiTopResultKind> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiTopResultKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiTopResultKind) = 4UL
+
+    override fun write(value: FfiTopResultKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 
 /**
  * @suppress
@@ -2627,6 +3276,70 @@ public object FfiConverterOptionalTypeFfiLyricsSource: FfiConverterRustBuffer<Ff
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeFfiTopResult: FfiConverterRustBuffer<FfiTopResult?> {
+    override fun read(buf: ByteBuffer): FfiTopResult? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiTopResult.read(buf)
+    }
+
+    override fun allocationSize(value: FfiTopResult?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiTopResult.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiTopResult?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiTopResult.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiTrack: FfiConverterRustBuffer<FfiTrack?> {
+    override fun read(buf: ByteBuffer): FfiTrack? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiTrack.read(buf)
+    }
+
+    override fun allocationSize(value: FfiTrack?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiTrack.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiTrack?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiTrack.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -2645,6 +3358,62 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiAlbumItem: FfiConverterRustBuffer<List<FfiAlbumItem>> {
+    override fun read(buf: ByteBuffer): List<FfiAlbumItem> {
+        val len = buf.getInt()
+        return List<FfiAlbumItem>(len) {
+            FfiConverterTypeFfiAlbumItem.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiAlbumItem>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiAlbumItem.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiAlbumItem>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiAlbumItem.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiArtistItem: FfiConverterRustBuffer<List<FfiArtistItem>> {
+    override fun read(buf: ByteBuffer): List<FfiArtistItem> {
+        val len = buf.getInt()
+        return List<FfiArtistItem>(len) {
+            FfiConverterTypeFfiArtistItem.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiArtistItem>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiArtistItem.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiArtistItem>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiArtistItem.write(it, buf)
         }
     }
 }
@@ -2711,6 +3480,34 @@ public object FfiConverterSequenceTypeFfiLyricPart: FfiConverterRustBuffer<List<
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFfiLyricTranslation: FfiConverterRustBuffer<List<FfiLyricTranslation>> {
+    override fun read(buf: ByteBuffer): List<FfiLyricTranslation> {
+        val len = buf.getInt()
+        return List<FfiLyricTranslation>(len) {
+            FfiConverterTypeFfiLyricTranslation.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiLyricTranslation>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiLyricTranslation.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiLyricTranslation>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiLyricTranslation.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFfiLyricsSource: FfiConverterRustBuffer<List<FfiLyricsSource>> {
     override fun read(buf: ByteBuffer): List<FfiLyricsSource> {
         val len = buf.getInt()
@@ -2729,6 +3526,34 @@ public object FfiConverterSequenceTypeFfiLyricsSource: FfiConverterRustBuffer<Li
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiLyricsSource.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiPlaylistItem: FfiConverterRustBuffer<List<FfiPlaylistItem>> {
+    override fun read(buf: ByteBuffer): List<FfiPlaylistItem> {
+        val len = buf.getInt()
+        return List<FfiPlaylistItem>(len) {
+            FfiConverterTypeFfiPlaylistItem.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiPlaylistItem>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiPlaylistItem.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiPlaylistItem>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiPlaylistItem.write(it, buf)
         }
     }
 }
@@ -2761,6 +3586,21 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
     }
 }
         /**
+         * Fetch an artist's profile, top songs, albums/singles, playlists, and similar artists.
+         */
+    @Throws(FfiException::class) fun `getArtistDetails`(`browseId`: kotlin.String): FfiArtistDetails {
+            return FfiConverterTypeFfiArtistDetails.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_get_artist_details(
+    
+        
+        FfiConverterString.lower(`browseId`),_status)
+}
+    )
+    }
+    
+
+        /**
          * Fetch synced and plain lyrics for a track.
          */
     @Throws(FfiException::class) fun `getLyrics`(`videoId`: kotlin.String, `title`: kotlin.String, `artist`: kotlin.String): FfiLyrics {
@@ -2791,6 +3631,21 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
         FfiConverterString.lower(`artist`),
         FfiConverterOptionalString.lower(`album`),
         FfiConverterOptionalUInt.lower(`durationSecs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Fetch an album (`MPRE...`) or playlist (`PL...`, `VL...`, `RDCLAK...`) and all its tracks.
+         */
+    @Throws(FfiException::class) fun `getPlaylistOrAlbum`(`browseId`: kotlin.String): FfiCollectionDetails {
+            return FfiConverterTypeFfiCollectionDetails.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_get_playlist_or_album(
+    
+        
+        FfiConverterString.lower(`browseId`),_status)
 }
     )
     }
@@ -2870,6 +3725,21 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
         FfiConverterTypeFfiConfig.lower(`config`),_status)
 }
     
+    
+
+        /**
+         * Categorized search across Top Result, Songs, Artists, Albums, and Playlists.
+         */
+    @Throws(FfiException::class) fun `searchAll`(`query`: kotlin.String): FfiSearchResults {
+            return FfiConverterTypeFfiSearchResults.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_search_all(
+    
+        
+        FfiConverterString.lower(`query`),_status)
+}
+    )
+    }
     
 
         /**
