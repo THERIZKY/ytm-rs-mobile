@@ -4,15 +4,18 @@
 //! stored in a process-wide [`OnceLock`], so foreign callers invoke plain blocking FFI
 //! functions (typically from `Dispatchers.IO` on Kotlin).
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
+use ytm_core::client::AllSearchResults;
 use ytm_core::locale::Locale;
 use ytm_core::lyrics::{self, Line, Lyrics, LyricsSet, Part};
-use ytm_core::model::{self, Link, Track};
+use ytm_core::model::{self, Card, Link, Target, Thumb, Track};
+use ytm_core::pages::{ArtistPage, Collection};
 use ytm_core::resolver::{MobileStream, MobileStreamKind};
-use ytm_core::{CoreClient, CoreConfig, innertube, proxy, ytmapi};
+use ytm_core::{CoreClient, CoreConfig, innertube, proxy, ytm, ytmapi};
 
 uniffi::setup_scaffolding!();
 
@@ -64,7 +67,7 @@ pub struct FfiConfig {
     pub utc_offset_minutes: Option<i32>,
 }
 
-/// Song metadata returned from search or radio.
+/// Song metadata returned from search, radio, artist pages, or collections.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiTrack {
     pub id: String,
@@ -76,6 +79,101 @@ pub struct FfiTrack {
     /// High-resolution square cover URL suitable for Coil / ExoPlayer artwork.
     pub thumbnail_url: Option<String>,
     pub explicit: bool,
+}
+
+/// Entity type represented by a search Top Result card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTopResultKind {
+    Artist,
+    Album,
+    Playlist,
+    Song,
+}
+
+/// Top Result card returned at the top of categorized search results.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTopResult {
+    pub kind: FfiTopResultKind,
+    /// Browse ID (`UC...`, `MPRE...`, `PL...`, etc.) for artists, albums, and playlists.
+    pub browse_id: Option<String>,
+    /// Video ID for song top results.
+    pub video_id: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+    /// Full track payload when `kind == Song`.
+    pub track: Option<FfiTrack>,
+    /// Featured songs embedded inside the Top Result card (e.g. top songs for an artist).
+    pub featured_tracks: Vec<FfiTrack>,
+}
+
+/// Compact artist card returned in search results or similar-artist shelves.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiArtistItem {
+    pub browse_id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+}
+
+/// Compact album / single / EP card returned in search results or artist discographies.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiAlbumItem {
+    pub browse_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+}
+
+/// Compact playlist card returned in search results or artist pages.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPlaylistItem {
+    pub browse_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+}
+
+/// Categorized search response mirroring YouTube Music Mobile.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSearchResults {
+    pub top_result: Option<FfiTopResult>,
+    pub songs: Vec<FfiTrack>,
+    pub artists: Vec<FfiArtistItem>,
+    pub albums: Vec<FfiAlbumItem>,
+    pub playlists: Vec<FfiPlaylistItem>,
+}
+
+/// Full artist profile returned by `get_artist_details`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiArtistDetails {
+    pub browse_id: String,
+    pub name: String,
+    /// Formatted monthly audience or subscriber count (e.g. `"253K monthly audience"`).
+    pub subtitle: String,
+    /// Compact subscriber count label (e.g. `"83.1K"`), if reported by YouTube Music.
+    pub subscribers_text: Option<String>,
+    pub description: Option<String>,
+    /// Wide banner image URL for the full-bleed artist hero header.
+    pub banner_url: Option<String>,
+    /// Square portrait fallback URL.
+    pub thumbnail_url: Option<String>,
+    pub top_songs: Vec<FfiTrack>,
+    pub albums: Vec<FfiAlbumItem>,
+    pub playlists: Vec<FfiPlaylistItem>,
+    pub similar_artists: Vec<FfiArtistItem>,
+}
+
+/// Full album or playlist page returned by `get_playlist_or_album`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiCollectionDetails {
+    pub browse_id: String,
+    pub is_album: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub description: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub tracks: Vec<FfiTrack>,
 }
 
 /// Transport type of a resolved audio stream.
@@ -118,6 +216,13 @@ pub struct FfiLyricPart {
     pub is_background: bool,
 }
 
+/// Translation shipped with a lyric line, tagged by language code.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLyricTranslation {
+    pub language: String,
+    pub text: String,
+}
+
 /// Single line of lyrics.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLyricLine {
@@ -125,7 +230,11 @@ pub struct FfiLyricLine {
     pub dur_ms: i32,
     pub text: String,
     pub parts: Vec<FfiLyricPart>,
+    pub agent: Option<String>,
     pub instrumental: bool,
+    pub romanization: Option<String>,
+    pub timed_roman: Vec<FfiLyricPart>,
+    pub translations: Vec<FfiLyricTranslation>,
 }
 
 /// Lyrics returned by a single provider (e.g. Better Lyrics, Unison, LRCLib, YouTube Music).
@@ -206,9 +315,32 @@ fn to_core_config(cfg: FfiConfig) -> CoreConfig {
     }
 }
 
+fn pick_square_thumb(thumbs: &[Thumb]) -> Option<String> {
+    model::pick(thumbs, 226).map(|u| model::sized(u, 544))
+}
+
+fn pick_banner_thumb(thumbs: &[Thumb]) -> Option<String> {
+    thumbs.iter().max_by_key(|t| t.width).map(|t| t.url.clone())
+}
+
+fn format_compact_count(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        let v = n as f64 / 1_000_000_000.0;
+        if v >= 10.0 { format!("{v:.0}B") } else { format!("{v:.1}B").replace(".0B", "B") }
+    } else if n >= 1_000_000 {
+        let v = n as f64 / 1_000_000.0;
+        if v >= 10.0 { format!("{v:.0}M") } else { format!("{v:.1}M").replace(".0M", "M") }
+    } else if n >= 1_000 {
+        let v = n as f64 / 1_000.0;
+        if v >= 100.0 { format!("{v:.0}K") } else { format!("{v:.1}K").replace(".0K", "K") }
+    } else {
+        n.to_string()
+    }
+}
+
 fn to_ffi_track(t: Track) -> FfiTrack {
     let artist_line = t.artist_line();
-    let thumbnail_url = model::pick(&t.thumbs, 226).map(|u| model::sized(u, 544));
+    let thumbnail_url = pick_square_thumb(&t.thumbs);
     FfiTrack {
         id: t.id,
         title: t.title,
@@ -218,6 +350,161 @@ fn to_ffi_track(t: Track) -> FfiTrack {
         duration_secs: t.duration,
         thumbnail_url,
         explicit: t.explicit,
+    }
+}
+
+fn to_ffi_artist_item(c: Card) -> Option<FfiArtistItem> {
+    let Target::Artist(browse_id) = c.target else { return None };
+    Some(FfiArtistItem {
+        browse_id,
+        name: c.title,
+        subtitle: c.subtitle,
+        thumbnail_url: pick_square_thumb(&c.thumbs),
+    })
+}
+
+fn to_ffi_album_item(c: Card) -> Option<FfiAlbumItem> {
+    let Target::Album(browse_id) = c.target else { return None };
+    Some(FfiAlbumItem {
+        browse_id,
+        title: c.title,
+        subtitle: c.subtitle,
+        thumbnail_url: pick_square_thumb(&c.thumbs),
+    })
+}
+
+fn to_ffi_playlist_item(c: Card) -> Option<FfiPlaylistItem> {
+    let Target::Playlist(browse_id) = c.target else { return None };
+    Some(FfiPlaylistItem {
+        browse_id,
+        title: c.title,
+        subtitle: c.subtitle,
+        thumbnail_url: pick_square_thumb(&c.thumbs),
+    })
+}
+
+fn to_ffi_top_result(top: ytm::TopResult) -> FfiTopResult {
+    let thumbnail_url = pick_square_thumb(&top.thumbs);
+    let featured_tracks = top.featured_tracks.into_iter().map(to_ffi_track).collect();
+    match top.target {
+        Target::Artist(id) => FfiTopResult {
+            kind: FfiTopResultKind::Artist,
+            browse_id: Some(id),
+            video_id: None,
+            title: top.title,
+            subtitle: top.subtitle,
+            thumbnail_url,
+            track: None,
+            featured_tracks,
+        },
+        Target::Album(id) => FfiTopResult {
+            kind: FfiTopResultKind::Album,
+            browse_id: Some(id),
+            video_id: None,
+            title: top.title,
+            subtitle: top.subtitle,
+            thumbnail_url,
+            track: None,
+            featured_tracks,
+        },
+        Target::Playlist(id) => FfiTopResult {
+            kind: FfiTopResultKind::Playlist,
+            browse_id: Some(id),
+            video_id: None,
+            title: top.title,
+            subtitle: top.subtitle,
+            thumbnail_url,
+            track: None,
+            featured_tracks,
+        },
+        Target::Song(t) => {
+            let video_id = t.id.clone();
+            let ffi_track = to_ffi_track(t);
+            let thumb = thumbnail_url.or_else(|| ffi_track.thumbnail_url.clone());
+            FfiTopResult {
+                kind: FfiTopResultKind::Song,
+                browse_id: None,
+                video_id: Some(video_id),
+                title: top.title,
+                subtitle: top.subtitle,
+                thumbnail_url: thumb,
+                track: Some(ffi_track),
+                featured_tracks,
+            }
+        }
+    }
+}
+
+fn to_ffi_search_results(res: AllSearchResults) -> FfiSearchResults {
+    FfiSearchResults {
+        top_result: res.top_result.map(to_ffi_top_result),
+        songs: res.songs.into_iter().map(to_ffi_track).collect(),
+        artists: res.artists.into_iter().filter_map(to_ffi_artist_item).collect(),
+        albums: res.albums.into_iter().filter_map(to_ffi_album_item).collect(),
+        playlists: res.playlists.into_iter().filter_map(to_ffi_playlist_item).collect(),
+    }
+}
+
+fn to_ffi_artist_details(page: ArtistPage) -> FfiArtistDetails {
+    let subtitle = if let Some(audience) = page.monthly_audience {
+        format!("{} monthly audience", format_compact_count(audience))
+    } else if let Some(subs) = page.subscribers {
+        format!("{} subscribers", format_compact_count(subs))
+    } else {
+        "Artist".into()
+    };
+    let subscribers_text = page.subscribers.map(format_compact_count);
+    let banner_url = pick_banner_thumb(&page.banner);
+    let thumbnail_url = pick_square_thumb(&page.banner);
+
+    let mut seen_albums = HashSet::new();
+    let albums: Vec<FfiAlbumItem> = page
+        .releases
+        .into_iter()
+        .flat_map(|shelf| shelf.cards)
+        .filter_map(to_ffi_album_item)
+        .filter(|a| seen_albums.insert(a.browse_id.clone()))
+        .collect();
+
+    let playlists: Vec<FfiPlaylistItem> = page.playlists.into_iter().filter_map(to_ffi_playlist_item).collect();
+    let similar_artists: Vec<FfiArtistItem> = page.similar.into_iter().filter_map(to_ffi_artist_item).collect();
+
+    FfiArtistDetails {
+        browse_id: page.id,
+        name: page.name,
+        subtitle,
+        subscribers_text,
+        description: page.description,
+        banner_url,
+        thumbnail_url,
+        top_songs: page.top.into_iter().map(to_ffi_track).collect(),
+        albums,
+        playlists,
+        similar_artists,
+    }
+}
+
+fn to_ffi_collection_details(col: Collection) -> FfiCollectionDetails {
+    let subtitle = if col.is_album {
+        col.subtitle.clone()
+    } else {
+        let count = col.count.unwrap_or(col.tracks.len() as u64);
+        let songs_label = if count == 1 { "1 song".to_owned() } else { format!("{count} songs") };
+        if col.subtitle.is_empty() {
+            songs_label
+        } else {
+            format!("{} • {songs_label}", col.subtitle)
+        }
+    };
+    let thumbnail_url = pick_square_thumb(&col.thumbs);
+    FfiCollectionDetails {
+        browse_id: col.id,
+        is_album: col.is_album,
+        title: col.title,
+        subtitle,
+        description: col.description,
+        thumbnail_url,
+        tracks: col.tracks.into_iter().map(to_ffi_track).collect(),
     }
 }
 
@@ -247,7 +534,11 @@ fn to_ffi_line(l: Line) -> FfiLyricLine {
         dur_ms: l.dur,
         text: l.text,
         parts: l.parts.into_iter().map(to_ffi_part).collect(),
+        agent: l.agent,
         instrumental: l.instrumental,
+        romanization: l.romanization,
+        timed_roman: l.timed_roman.into_iter().map(to_ffi_part).collect(),
+        translations: l.translations.into_iter().map(|(language, text)| FfiLyricTranslation { language, text }).collect(),
     }
 }
 
@@ -309,6 +600,24 @@ impl YtmClient {
         Ok(tracks.into_iter().map(to_ffi_track).collect())
     }
 
+    pub fn search_all(&self, query: String) -> Result<FfiSearchResults, FfiError> {
+        let rt = runtime()?;
+        let results = rt.block_on(self.inner.search_all(&query)).map_err(map_error)?;
+        Ok(to_ffi_search_results(results))
+    }
+
+    pub fn get_artist_details(&self, browse_id: String) -> Result<FfiArtistDetails, FfiError> {
+        let rt = runtime()?;
+        let page = rt.block_on(self.inner.artist(&browse_id)).map_err(map_error)?;
+        Ok(to_ffi_artist_details(page))
+    }
+
+    pub fn get_playlist_or_album(&self, browse_id: String) -> Result<FfiCollectionDetails, FfiError> {
+        let rt = runtime()?;
+        let col = rt.block_on(self.inner.collection(&browse_id)).map_err(map_error)?;
+        Ok(to_ffi_collection_details(col))
+    }
+
     pub fn get_stream_url(&self, video_id: String) -> Result<FfiStreamInfo, FfiError> {
         self.get_stream_url_with_options(video_id, false)
     }
@@ -358,6 +667,33 @@ pub fn search_tracks(query: String) -> Result<Vec<FfiTrack>, FfiError> {
     let rt = runtime()?;
     let tracks = rt.block_on(client.search_songs(&query)).map_err(map_error)?;
     Ok(tracks.into_iter().map(to_ffi_track).collect())
+}
+
+/// Categorized search across Top Result, Songs, Artists, Albums, and Playlists.
+#[uniffi::export]
+pub fn search_all(query: String) -> Result<FfiSearchResults, FfiError> {
+    let client = default_client()?;
+    let rt = runtime()?;
+    let results = rt.block_on(client.search_all(&query)).map_err(map_error)?;
+    Ok(to_ffi_search_results(results))
+}
+
+/// Fetch an artist's profile, top songs, albums/singles, playlists, and similar artists.
+#[uniffi::export]
+pub fn get_artist_details(browse_id: String) -> Result<FfiArtistDetails, FfiError> {
+    let client = default_client()?;
+    let rt = runtime()?;
+    let page = rt.block_on(client.artist(&browse_id)).map_err(map_error)?;
+    Ok(to_ffi_artist_details(page))
+}
+
+/// Fetch an album (`MPRE...`) or playlist (`PL...`, `VL...`, `RDCLAK...`) and all its tracks.
+#[uniffi::export]
+pub fn get_playlist_or_album(browse_id: String) -> Result<FfiCollectionDetails, FfiError> {
+    let client = default_client()?;
+    let rt = runtime()?;
+    let col = rt.block_on(client.collection(&browse_id)).map_err(map_error)?;
+    Ok(to_ffi_collection_details(col))
 }
 
 /// Extract a playable stream URL (progressive Opus/AAC, falling back to HLS or iOS Producer).
@@ -412,7 +748,7 @@ pub fn get_suggestions(input: String) -> Result<Vec<String>, FfiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ytm_core::model::Thumb;
+    use ytm_core::pages::{ArtistReleaseLoad, ArtistReleaseShelf};
 
     #[test]
     fn maps_track_to_ffi_with_sized_thumbnail() {
@@ -436,6 +772,69 @@ mod tests {
     }
 
     #[test]
+    fn maps_categorized_search_and_artist_details() {
+        let top = ytm::TopResult {
+            title: "Aqours".into(),
+            subtitle: "253K monthly audience".into(),
+            thumbs: vec![Thumb { url: "https://lh3.googleusercontent.com/a=w120-h120-p-l90-rj".into(), width: 120, height: 120 }],
+            target: Target::Artist("UCaqours".into()),
+            featured_tracks: vec![Track { id: "vid1".into(), title: "DREAMY COLOR".into(), ..Default::default() }],
+        };
+        let mapped = to_ffi_top_result(top);
+        assert_eq!(mapped.kind, FfiTopResultKind::Artist);
+        assert_eq!(mapped.browse_id.as_deref(), Some("UCaqours"));
+        assert_eq!(mapped.featured_tracks.len(), 1);
+
+        let artist_page = ArtistPage {
+            id: "UCaqours".into(),
+            name: "Aqours".into(),
+            banner: vec![Thumb { url: "https://lh3.googleusercontent.com/banner=w1440-h600-l90-rj".into(), width: 1440, height: 600 }],
+            subscribers: Some(83_100),
+            monthly_audience: Some(253_000),
+            subscribed: false,
+            channel_id: None,
+            mix: None,
+            asked: std::time::Instant::now(),
+            description: Some("Love Live! Sunshine!!".into()),
+            top: vec![Track { id: "vid1".into(), title: "HAPPY PARTY TRAIN".into(), ..Default::default() }],
+            top_playlist: None,
+            releases: vec![ArtistReleaseShelf {
+                title: "Albums".into(),
+                cards: vec![Card {
+                    title: "Aqours CHRONICLE".into(),
+                    subtitle: "Album • Aqours • 2020".into(),
+                    thumbs: vec![],
+                    target: Target::Album("MPREb_123".into()),
+                    round: false,
+                    links: vec![],
+                    album: None,
+                }],
+                load: ArtistReleaseLoad::Exhausted,
+            }],
+            videos: vec![],
+            library: vec![],
+            playlists: vec![Card {
+                title: "Presenting Aqours".into(),
+                subtitle: "Playlist • YouTube Music".into(),
+                thumbs: vec![],
+                target: Target::Playlist("RDCLAK5uy_abc".into()),
+                round: false,
+                links: vec![],
+                album: None,
+            }],
+            similar: vec![],
+        };
+        let details = to_ffi_artist_details(artist_page);
+        assert_eq!(details.subtitle, "253K monthly audience");
+        assert_eq!(details.subscribers_text.as_deref(), Some("83.1K"));
+        assert_eq!(details.top_songs.len(), 1);
+        assert_eq!(details.albums.len(), 1);
+        assert_eq!(details.albums[0].browse_id, "MPREb_123");
+        assert_eq!(details.playlists.len(), 1);
+        assert_eq!(details.playlists[0].browse_id, "RDCLAK5uy_abc");
+    }
+
+    #[test]
     fn maps_lyrics_set_to_ffi_preserving_primary_and_words() {
         let set = LyricsSet {
             sources: vec![Lyrics {
@@ -447,6 +846,8 @@ mod tests {
                         Part { start: 1000, dur: 1000, text: "hello ".into(), bg: false },
                         Part { start: 2000, dur: 1500, text: "world".into(), bg: false },
                     ],
+                    romanization: Some("haro warudo".into()),
+                    translations: vec![("en".into(), "hello world".into())],
                     ..Default::default()
                 }],
                 sync: lyrics::Sync::Word,
@@ -463,6 +864,8 @@ mod tests {
         assert_eq!(primary.sync, FfiLyricsSync::Word);
         assert_eq!(primary.lines.len(), 1);
         assert_eq!(primary.lines[0].parts.len(), 2);
+        assert_eq!(primary.lines[0].romanization.as_deref(), Some("haro warudo"));
+        assert_eq!(primary.lines[0].translations.len(), 1);
         assert_eq!(ffi.sources.len(), 1);
     }
 

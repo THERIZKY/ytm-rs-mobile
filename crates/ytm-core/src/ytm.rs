@@ -287,6 +287,103 @@ pub async fn search_cards(api: &Api, query: &str, filter: Filter, auth: bool) ->
     Ok(search_as(api, query, filter, auth).await?.iter().filter_map(|i| list_card(&i["musicResponsiveListItemRenderer"])).collect())
 }
 
+/// Unfiltered search's "Top result" card (`musicCardShelfRenderer`), which may point to
+/// an artist, album, playlist, or song and can include featured songs directly underneath.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopResult {
+    pub title: String,
+    pub subtitle: String,
+    pub thumbs: Vec<Thumb>,
+    pub target: Target,
+    pub featured_tracks: Vec<Track>,
+}
+
+/// Unfiltered search querying YouTube Music's "Top result" card (`musicCardShelfRenderer`).
+pub async fn search_top_result(api: &Api, query: &str, auth: bool) -> anyhow::Result<Option<TopResult>> {
+    let v = api.call("search", json!({ "query": query }), auth).await?;
+    Ok(parse_top_result(&v))
+}
+
+/// Parses the `musicCardShelfRenderer` top result from an unfiltered `search` response.
+pub fn parse_top_result(v: &Value) -> Option<TopResult> {
+    let sections = arr(&v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"]);
+    let card = sections.iter().map(|s| &s["musicCardShelfRenderer"]).find(|c| !c.is_null())?;
+    let title = text(&card["title"])?;
+    let thumb_node = if card["thumbnail"]["musicThumbnailRenderer"].is_null() {
+        &card["thumbnail"]["croppedSquareThumbnailRenderer"]
+    } else {
+        &card["thumbnail"]["musicThumbnailRenderer"]
+    };
+    let card_thumbs = thumbs(thumb_node);
+
+    let nav = &card["title"]["runs"][0]["navigationEndpoint"];
+    let resolved_target = target(nav)
+        .or_else(|| target(&card["onTap"]))
+        .or_else(|| {
+            let video_id = nav["watchEndpoint"]["videoId"]
+                .as_str()
+                .or_else(|| card["onTap"]["watchEndpoint"]["videoId"].as_str())
+                .or_else(|| {
+                    arr(&card["buttons"]).iter().find_map(|b| {
+                        let cmd = &b["buttonRenderer"]["command"];
+                        cmd["watchEndpoint"]["videoId"].as_str().or_else(|| b["buttonRenderer"]["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())
+                    })
+                })?;
+            let sub_line: String = runs(&card["subtitle"]).filter_map(|r| r["text"].as_str()).collect();
+            let duration = sub_line.split(" • ").find_map(|part| parse_duration(part.trim()));
+            let plays = sub_line.split(" • ").find_map(|part| {
+                let p = part.trim();
+                ends_with_plays(p).then(|| count(p)).flatten()
+            });
+            let artists = artist_links(&card["subtitle"]);
+            let album = runs(&card["subtitle"])
+                .find(|r| page_type(r) == Some("MUSIC_PAGE_TYPE_ALBUM"))
+                .map(|r| Link { name: r["text"].as_str().unwrap_or_default().to_owned(), id: browse_id(r) });
+            Some(Target::Song(Track {
+                id: video_id.to_owned(),
+                title: title.clone(),
+                artists,
+                album,
+                duration,
+                thumbs: card_thumbs.clone(),
+                plays,
+                explicit: explicit(&card["subtitleBadges"]),
+                ..Default::default()
+            }))
+        })?;
+
+    let sub_runs = &card["subtitle"];
+    let line: String = runs(sub_runs).filter_map(|r| r["text"].as_str()).collect();
+    let mut parts: Vec<&str> = line.split(" • ").map(str::trim).filter(|p| !p.is_empty()).collect();
+    let unlinked_first = runs(sub_runs).next().is_some_and(|r| r["navigationEndpoint"].is_null());
+    if matches!(resolved_target, Target::Artist(_)) && parts.len() >= 2 && unlinked_first {
+        parts.remove(0);
+    }
+    let subtitle = if parts.is_empty() {
+        match &resolved_target {
+            Target::Artist(_) => "Artist".into(),
+            Target::Album(_) => "Album".into(),
+            Target::Playlist(_) => "Playlist".into(),
+            Target::Song(_) => "Song".into(),
+        }
+    } else {
+        parts.join(" • ")
+    };
+
+    let featured_tracks: Vec<Track> = arr(&card["contents"])
+        .iter()
+        .filter_map(|i| list_item(&i["musicResponsiveListItemRenderer"]))
+        .collect();
+
+    Some(TopResult {
+        title,
+        subtitle,
+        thumbs: card_thumbs,
+        target: resolved_target,
+        featured_tracks,
+    })
+}
+
 /// Where a search looks, as the tabs over music.youtube.com's results do: all of YouTube
 /// Music, or only the signed-in account's library or its uploads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -5294,5 +5391,71 @@ mod podcast_tests {
         assert!(matches!(&shelves[1].kind, ShelfKind::Cards(c) if c.len() == 1 && c[0].title == "Chill Mix"));
         assert_eq!(shelves[2].title, "Similar artists");
         assert!(matches!(&shelves[2].kind, ShelfKind::Cards(c) if c.len() == 1 && c[0].title == "Artist B"));
+    }
+
+    #[test]
+    fn parses_top_result_artist_card_with_featured_tracks() {
+        let resp = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicCardShelfRenderer": {
+                                            "title": {
+                                                "runs": [{
+                                                    "text": "Aqours",
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": {
+                                                            "browseId": "UCaqours123",
+                                                            "browseEndpointContextSupportedConfigs": {
+                                                                "browseEndpointContextMusicConfig": {
+                                                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }]
+                                            },
+                                            "subtitle": {
+                                                "runs": [
+                                                    {"text": "Artist"},
+                                                    {"text": " • "},
+                                                    {"text": "253K monthly audience"}
+                                                ]
+                                            },
+                                            "thumbnail": {
+                                                "musicThumbnailRenderer": {
+                                                    "thumbnail": {
+                                                        "thumbnails": [{"url": "https://lh3.googleusercontent.com/aq=w226-h226-p-l90-rj", "width": 226, "height": 226}]
+                                                    }
+                                                }
+                                            },
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "playlistItemData": {"videoId": "vidDreamy"},
+                                                    "flexColumns": [
+                                                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "DREAMY COLOR"}]}}},
+                                                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Song"}, {"text": " • "}, {"text": "Aqours"}, {"text": " • "}, {"text": "4:20"}]}}}
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let top = parse_top_result(&resp).expect("parsed top result");
+        assert_eq!(top.title, "Aqours");
+        assert_eq!(top.subtitle, "253K monthly audience");
+        assert_eq!(top.target, Target::Artist("UCaqours123".into()));
+        assert_eq!(top.featured_tracks.len(), 1);
+        assert_eq!(top.featured_tracks[0].id, "vidDreamy");
     }
 }

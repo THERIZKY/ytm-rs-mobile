@@ -4,15 +4,27 @@
 //! resolution (`resolver`), and synced lyrics fetching (`lyrics`) behind one ergonomic
 //! entry point without any UI or audio engine dependencies.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::locale::Locale;
 use crate::lyrics::{self, LyricsSet};
-use crate::model::{Card, Track};
+use crate::model::{Card, Target, Track};
+use crate::pages::{ArtistPage, Collection};
 use crate::proxy;
 use crate::resolver::{MobileStream, Resolver};
 use crate::{ytm, ytmapi};
+
+/// Categorized search results matching YouTube Music Mobile's search layout.
+#[derive(Clone, Debug, Default)]
+pub struct AllSearchResults {
+    pub top_result: Option<ytm::TopResult>,
+    pub songs: Vec<Track>,
+    pub artists: Vec<Card>,
+    pub albums: Vec<Card>,
+    pub playlists: Vec<Card>,
+}
 
 /// Configuration for initializing a headless [`CoreClient`].
 #[derive(Clone, Debug)]
@@ -115,6 +127,103 @@ impl CoreClient {
     /// Fetch radio / "Up next" recommendations seeded from `video_id`.
     pub async fn radio(&self, video_id: &str, limit: usize) -> anyhow::Result<Vec<Track>> {
         ytm::radio(&self.api, video_id, None, false, limit).await
+    }
+
+    /// Categorized search across Top Result, Songs, Artists, Albums, and Playlists in parallel.
+    pub async fn search_all(&self, query: &str) -> anyhow::Result<AllSearchResults> {
+        let (top_res, songs_res, artists_res, albums_res, playlists_res, community_res) = tokio::join!(
+            ytm::search_top_result(&self.api, query, false),
+            ytm::search_songs(&self.api, query, false),
+            ytm::search_cards(&self.api, query, ytm::Filter::Artists, false),
+            ytm::search_cards(&self.api, query, ytm::Filter::Albums, false),
+            ytm::search_cards(&self.api, query, ytm::Filter::Playlists, false),
+            ytm::search_cards(&self.api, query, ytm::Filter::Community, false),
+        );
+
+        let songs = match songs_res {
+            Ok(s) => s,
+            Err(e) => {
+                // Only fail the entire search if every section failed.
+                if top_res.is_err() && artists_res.is_err() && albums_res.is_err() && playlists_res.is_err() {
+                    return Err(e);
+                }
+                Vec::new()
+            }
+        };
+        let artists: Vec<Card> = artists_res
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| matches!(c.target, Target::Artist(_)))
+            .collect();
+        let albums: Vec<Card> = albums_res
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| matches!(c.target, Target::Album(_)))
+            .collect();
+
+        let mut seen_playlists = HashSet::new();
+        let playlists: Vec<Card> = playlists_res
+            .unwrap_or_default()
+            .into_iter()
+            .chain(community_res.unwrap_or_default())
+            .filter(|c| matches!(&c.target, Target::Playlist(id) if seen_playlists.insert(id.clone())))
+            .collect();
+
+        let mut top_result = top_res.ok().flatten();
+        if let Some(top) = &mut top_result {
+            // If Top Result is an artist without embedded featured tracks, fill with up to 3 top matching songs.
+            if matches!(top.target, Target::Artist(_)) && top.featured_tracks.is_empty() && !songs.is_empty() {
+                top.featured_tracks = songs.iter().take(3).cloned().collect();
+            }
+        } else {
+            // Smart fallback when InnerTube omits `musicCardShelfRenderer`.
+            let q_lower = query.trim().to_ascii_lowercase();
+            let matching_artist = artists
+                .first()
+                .filter(|a| !q_lower.is_empty() && (a.title.to_ascii_lowercase().contains(&q_lower) || q_lower.contains(&a.title.to_ascii_lowercase())));
+            if let Some(artist) = matching_artist {
+                top_result = Some(ytm::TopResult {
+                    title: artist.title.clone(),
+                    subtitle: artist.subtitle.clone(),
+                    thumbs: artist.thumbs.clone(),
+                    target: artist.target.clone(),
+                    featured_tracks: songs.iter().take(3).cloned().collect(),
+                });
+            } else if let Some(song) = songs.first() {
+                top_result = Some(ytm::TopResult {
+                    title: song.title.clone(),
+                    subtitle: song.artist_line(),
+                    thumbs: song.thumbs.clone(),
+                    target: Target::Song(song.clone()),
+                    featured_tracks: Vec::new(),
+                });
+            }
+        }
+
+        Ok(AllSearchResults { top_result, songs, artists, albums, playlists })
+    }
+
+    /// Fetch an artist's profile, top songs, albums/singles, playlists, and similar artists.
+    pub async fn artist(&self, browse_id: &str) -> anyhow::Result<ArtistPage> {
+        let mut page = ytm::artist(&self.api, browse_id, false).await?;
+        if page.top.is_empty()
+            && let Some(pl_id) = page.top_playlist.as_deref()
+            && let Ok(pl) = ytm::playlist(&self.api, pl_id, false, Some(25)).await
+        {
+            page.top = pl.tracks;
+        }
+        Ok(page)
+    }
+
+    /// Fetch an album (`MPRE...`) or playlist (`PL...`, `VL...`, `RDCLAK...`, `OLAK...`) and its tracks.
+    pub async fn collection(&self, browse_id: &str) -> anyhow::Result<Collection> {
+        let id = browse_id.trim();
+        if id.starts_with("MPRE") || id.starts_with("FEmusic_library_privately_owned_release") {
+            ytm::album(&self.api, id).await
+        } else {
+            let playlist_id = id.strip_prefix("VL").unwrap_or(id);
+            ytm::playlist(&self.api, playlist_id, false, Some(100)).await
+        }
     }
 }
 
