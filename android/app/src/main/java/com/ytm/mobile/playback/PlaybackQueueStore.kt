@@ -11,6 +11,12 @@ import java.util.concurrent.atomic.AtomicLong
 object PlaybackCommands {
     const val ACTION_PLAY_INDEX = "com.ytm.mobile.action.PLAY_INDEX"
     const val EXTRA_INDEX = "index"
+
+    const val ACTION_SET_SLEEP_TIMER = "com.ytm.mobile.action.SET_SLEEP_TIMER"
+    const val EXTRA_SLEEP_MODE = "mode" // "off", "minutes", "end_of_track"
+    const val EXTRA_SLEEP_MINUTES = "minutes"
+
+    const val ACTION_SYNC_EQUALIZER = "com.ytm.mobile.action.SYNC_EQUALIZER"
 }
 
 data class QueueState(
@@ -21,6 +27,7 @@ data class QueueState(
     val autoMixEnabled: Boolean = true,
     val isLoadingRadio: Boolean = false,
     val currentStream: FfiStreamInfo? = null,
+    val isPlayingOffline: Boolean = false,
     val isResolving: Boolean = false,
     val errorMessage: String? = null,
 ) {
@@ -141,6 +148,7 @@ object PlaybackQueueStore {
             it.copy(
                 currentIndex = index,
                 currentStream = null,
+                isPlayingOffline = false,
                 isResolving = true,
                 errorMessage = null,
             )
@@ -156,6 +164,18 @@ object PlaybackQueueStore {
         _state.update {
             it.copy(
                 currentStream = stream,
+                isPlayingOffline = false,
+                isResolving = false,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun setPlayingOffline() {
+        _state.update {
+            it.copy(
+                currentStream = null,
+                isPlayingOffline = true,
                 isResolving = false,
                 errorMessage = null,
             )

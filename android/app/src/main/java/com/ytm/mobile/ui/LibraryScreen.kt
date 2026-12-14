@@ -1,5 +1,6 @@
 package com.ytm.mobile.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,12 +27,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +60,7 @@ import com.ytm.mobile.ui.theme.YtmColors
 
 private val LibraryFilterChips = listOf(
     "Playlists",
+    "Downloads",
     "Songs",
     "Albums",
     "Artists",
@@ -69,6 +73,7 @@ private data class LibraryItemModel(
     val category: String,
     val imageUrl: String? = null,
     val isPinnedLiked: Boolean = false,
+    val isDownloadsCollection: Boolean = false,
     val isArtist: Boolean = false,
     val onClick: () -> Unit,
 )
@@ -84,6 +89,7 @@ private data class LibraryItemModel(
 @Composable
 fun LibraryScreen(
     libraryState: LibraryUiState,
+    downloadsState: DownloadsUiState,
     quickPicks: List<FfiTrack>,
     currentTrackId: String?,
     bottomContentPadding: Dp,
@@ -91,11 +97,12 @@ fun LibraryScreen(
     onSelectFilter: (String) -> Unit,
     onToggleGridView: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSearchQuery: (String) -> Unit,
     onOpenArtist: (browseId: String, name: String, thumbnailUrl: String?) -> Unit,
     onOpenRemoteCollection: (SavedCollection) -> Unit,
     onOpenMix: (id: String, title: String, subtitle: String, coverUrl: String?, tracks: List<FfiTrack>, isCustomPlaylist: Boolean) -> Unit,
-    onPlayCollection: (List<FfiTrack>, Int, String) -> Unit,
+    onPlayCollection: (List<FfiTrack>, Int, String, Boolean) -> Unit,
     onTrackMoreClick: (FfiTrack) -> Unit,
     onNewPlaylistClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -109,6 +116,7 @@ fun LibraryScreen(
         libraryState.customPlaylists,
         libraryState.savedCollections,
         libraryState.recentTracks,
+        downloadsState.tracks,
         replayPool,
     ) {
         buildList {
@@ -127,6 +135,36 @@ fun LibraryScreen(
                             if (likedCount == 1) "Auto playlist • 1 song" else "Auto playlist • $likedCount songs",
                             libraryState.likedTracks.firstOrNull()?.thumbnailUrl,
                             libraryState.likedTracks,
+                            false,
+                        )
+                    },
+                ),
+            )
+
+            // Offline Downloads collection card with live song count & storage size
+            val dlTracks = downloadsState.tracks.map { it.track }
+            val dlCount = dlTracks.size
+            val dlSizeLabel = formatByteSize(downloadsState.totalSizeBytes)
+            val dlSubtitle = when (dlCount) {
+                0 -> "Offline songs • 0.0 MB"
+                1 -> "1 song • $dlSizeLabel"
+                else -> "$dlCount songs • $dlSizeLabel"
+            }
+            add(
+                LibraryItemModel(
+                    id = "downloads",
+                    title = "Downloads",
+                    subtitle = dlSubtitle,
+                    category = "Playlists",
+                    imageUrl = dlTracks.firstOrNull()?.thumbnailUrl,
+                    isDownloadsCollection = true,
+                    onClick = {
+                        onOpenMix(
+                            "downloads",
+                            "Downloads",
+                            dlSubtitle,
+                            dlTracks.firstOrNull()?.thumbnailUrl,
+                            dlTracks,
                             false,
                         )
                     },
@@ -230,10 +268,11 @@ fun LibraryScreen(
     }
 
     val isSongsFilter = libraryState.selectedFilter.equals("Songs", ignoreCase = true)
+    val isDownloadsFilter = libraryState.selectedFilter.equals("Downloads", ignoreCase = true)
 
     val filteredItems = remember(libraryItems, libraryState.selectedFilter) {
         val filter = libraryState.selectedFilter
-        if (filter == null || filter.equals("Songs", ignoreCase = true)) {
+        if (filter == null || filter.equals("Songs", ignoreCase = true) || filter.equals("Downloads", ignoreCase = true)) {
             libraryItems
         } else {
             libraryItems.filter { item ->
@@ -296,16 +335,16 @@ fun LibraryScreen(
                             modifier = Modifier.size(23.dp),
                         )
                     }
-                    IconButton(onClick = {}) {
+                    IconButton(onClick = onOpenSettings) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.settings_title),
                             tint = YtmColors.White,
                             modifier = Modifier.size(22.dp),
                         )
                     }
                     Spacer(modifier = Modifier.width(4.dp))
-                    YtmProfileAvatar()
+                    YtmProfileAvatar(modifier = Modifier.clickable(onClick = onOpenSettings))
                 }
             }
 
@@ -338,20 +377,49 @@ fun LibraryScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = if (isSongsFilter) stringResource(R.string.liked_songs) else stringResource(R.string.recent_activity),
+                            text = when {
+                                isDownloadsFilter -> {
+                                    val count = downloadsState.tracks.size
+                                    val countText = if (count == 1) "1 song" else "$count songs"
+                                    "$countText • ${formatByteSize(downloadsState.totalSizeBytes)}"
+                                }
+                                isSongsFilter -> stringResource(R.string.liked_songs)
+                                else -> stringResource(R.string.recent_activity)
+                            },
                             color = YtmColors.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = YtmColors.White,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        if (!isDownloadsFilter) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = YtmColors.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
-                    if (!isSongsFilter) {
+                    if (isDownloadsFilter && downloadsState.tracks.isNotEmpty()) {
+                        Surface(
+                            onClick = {
+                                val tracks = downloadsState.tracks.map { it.track }
+                                onPlayCollection(tracks, 0, "Playing from Downloads", false)
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = Color.Transparent,
+                            border = BorderStroke(1.dp, YtmColors.BorderSubtle),
+                            modifier = Modifier.padding(end = 8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.play_all),
+                                color = YtmColors.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
+                    } else if (!isSongsFilter && !isDownloadsFilter) {
                         IconButton(onClick = onToggleGridView) {
                             Icon(
                                 imageVector = if (libraryState.isGridView) {
@@ -368,7 +436,52 @@ fun LibraryScreen(
                 }
             }
 
-            if (isSongsFilter) {
+            if (isDownloadsFilter) {
+                val downloadedTracks = downloadsState.tracks.map { it.track }
+                if (downloadedTracks.isEmpty()) {
+                    item(key = "empty_downloads") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DownloadDone,
+                                contentDescription = null,
+                                tint = YtmColors.TextMuted,
+                                modifier = Modifier.size(44.dp),
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "No downloaded songs yet",
+                                color = YtmColors.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Download songs from Now Playing or any track menu to play offline.",
+                                color = YtmColors.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = downloadedTracks,
+                        key = { idx, track -> "lib_dl_${idx}_${track.id}" },
+                    ) { index, track ->
+                        YtmTrackRow(
+                            track = track,
+                            isPlayingTrack = track.id == currentTrackId,
+                            isDownloaded = true,
+                            onClick = { onPlayCollection(downloadedTracks, index, "Playing from Downloads", false) },
+                            onMoreClick = { onTrackMoreClick(track) },
+                        )
+                    }
+                }
+            } else if (isSongsFilter) {
                 val songPool = if (libraryState.likedTracks.isNotEmpty()) {
                     libraryState.likedTracks
                 } else {
@@ -409,7 +522,9 @@ fun LibraryScreen(
                         YtmTrackRow(
                             track = track,
                             isPlayingTrack = track.id == currentTrackId,
-                            onClick = { onPlayCollection(songPool, index, label) },
+                            isDownloaded = downloadsState.isDownloaded(track.id),
+                            downloadProgress = downloadsState.progressFor(track.id),
+                            onClick = { onPlayCollection(songPool, index, label, true) },
                             onMoreClick = { onTrackMoreClick(track) },
                         )
                     }
@@ -508,6 +623,8 @@ private fun LibraryListRow(item: LibraryItemModel) {
     ) {
         if (item.isPinnedLiked) {
             LikedMusicThumbnail(size = 56.dp, cornerRadius = 6.dp)
+        } else if (item.isDownloadsCollection) {
+            DownloadsCollectionThumbnail(size = 56.dp, cornerRadius = 6.dp)
         } else {
             YtmArtworkBox(
                 imageUrl = item.imageUrl,
@@ -590,6 +707,26 @@ private fun LibraryGridCard(
                     modifier = Modifier.size(48.dp),
                 )
             }
+        } else if (item.isDownloadsCollection) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF14533C), Color(0xFF1E7E5B), Color(0xFF289F74)),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DownloadDone,
+                    contentDescription = null,
+                    tint = YtmColors.White,
+                    modifier = Modifier.size(48.dp),
+                )
+            }
         } else {
             Box(
                 modifier = Modifier
@@ -653,6 +790,35 @@ private fun LikedMusicThumbnail(
             contentDescription = null,
             tint = YtmColors.White,
             modifier = Modifier.size(size * 0.44f),
+        )
+    }
+}
+
+@Composable
+private fun DownloadsCollectionThumbnail(
+    size: Dp,
+    cornerRadius: Dp,
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF14533C),
+                        Color(0xFF1E7E5B),
+                        Color(0xFF289F74),
+                    ),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.DownloadDone,
+            contentDescription = null,
+            tint = YtmColors.White,
+            modifier = Modifier.size(size * 0.46f),
         )
     }
 }

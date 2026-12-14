@@ -14,18 +14,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BedtimeOff
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,12 +56,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytm.mobile.R
 import com.ytm.mobile.data.LocalPlaylist
 import com.ytm.mobile.ffi.FfiTrack
+import com.ytm.mobile.playback.SleepTimerState
 import com.ytm.mobile.ui.theme.YtmColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,13 +71,19 @@ import com.ytm.mobile.ui.theme.YtmColors
 fun TrackActionBottomSheet(
     track: FfiTrack,
     isLiked: Boolean,
+    isDownloaded: Boolean,
+    downloadProgress: Float?,
     canRemoveFromPlaylist: Boolean,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onCancelDownloadClick: () -> Unit,
+    onRemoveDownloadClick: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onGoToArtist: () -> Unit,
+    onOpenSleepTimer: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -153,6 +169,69 @@ fun TrackActionBottomSheet(
                     onSaveToPlaylist()
                 },
             )
+            // Download / Cancel Download / Remove Download action
+            when {
+                downloadProgress != null -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clickable {
+                                onCancelDownloadClick()
+                                onDismiss()
+                            }
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            progress = { downloadProgress.coerceIn(0.05f, 1f) },
+                            color = YtmColors.White,
+                            trackColor = Color(0x33FFFFFF),
+                            strokeWidth = 2.2.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(18.dp))
+                        Text(
+                            text = "${stringResource(R.string.cancel_download)} (${(downloadProgress * 100).toInt()}%)",
+                            color = YtmColors.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+
+                isDownloaded -> {
+                    TrackMenuActionRow(
+                        icon = Icons.Rounded.DownloadDone,
+                        label = stringResource(R.string.remove_download),
+                        onClick = {
+                            onRemoveDownloadClick()
+                            onDismiss()
+                        },
+                    )
+                }
+
+                else -> {
+                    TrackMenuActionRow(
+                        icon = Icons.Rounded.Download,
+                        label = stringResource(R.string.download),
+                        onClick = {
+                            onDownloadClick()
+                            onDismiss()
+                        },
+                    )
+                }
+            }
+            if (onOpenSleepTimer != null) {
+                TrackMenuActionRow(
+                    icon = Icons.Rounded.Bedtime,
+                    label = stringResource(R.string.sleep_timer),
+                    onClick = {
+                        onDismiss()
+                        onOpenSleepTimer()
+                    },
+                )
+            }
             if (track.artistLine.isNotBlank() || !track.artistBrowseId.isNullOrBlank()) {
                 TrackMenuActionRow(
                     icon = Icons.Rounded.Person,
@@ -441,4 +520,193 @@ fun CreatePlaylistDialog(
             }
         },
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SleepTimerBottomSheet(
+    sleepTimerState: SleepTimerState,
+    onDismiss: () -> Unit,
+    onSelectMinutes: (Int) -> Unit,
+    onSelectEndOfTrack: () -> Unit,
+    onTurnOff: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showCustomDialog by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF1A1A1A),
+        contentColor = YtmColors.White,
+        dragHandle = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 18.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bedtime,
+                    contentDescription = null,
+                    tint = YtmColors.White,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.sleep_timer),
+                    color = YtmColors.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                val statusBadge = when (sleepTimerState) {
+                    is SleepTimerState.Countdown -> "${formatDurationMs(sleepTimerState.remainingMs)} left"
+                    SleepTimerState.EndOfTrack -> stringResource(R.string.sleep_timer_end_of_track)
+                    SleepTimerState.Off -> null
+                }
+                if (statusBadge != null) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0x28FFFFFF),
+                    ) {
+                        Text(
+                            text = statusBadge,
+                            color = YtmColors.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = YtmColors.Divider)
+            Spacer(modifier = Modifier.height(6.dp))
+
+            listOf(15, 30, 45, 60).forEach { minutes ->
+                TrackMenuActionRow(
+                    icon = Icons.Rounded.Timer,
+                    label = "$minutes minutes",
+                    onClick = {
+                        onSelectMinutes(minutes)
+                        onDismiss()
+                    },
+                )
+            }
+
+            TrackMenuActionRow(
+                icon = Icons.Rounded.MusicNote,
+                label = stringResource(R.string.sleep_timer_end_of_track),
+                onClick = {
+                    onSelectEndOfTrack()
+                    onDismiss()
+                },
+            )
+
+            TrackMenuActionRow(
+                icon = Icons.Rounded.Add,
+                label = stringResource(R.string.sleep_timer_custom),
+                onClick = { showCustomDialog = true },
+            )
+
+            if (sleepTimerState != SleepTimerState.Off) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = YtmColors.Divider,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                TrackMenuActionRow(
+                    icon = Icons.Rounded.BedtimeOff,
+                    label = stringResource(R.string.sleep_timer_turn_off),
+                    tint = Color(0xFFFF8A8A),
+                    onClick = {
+                        onTurnOff()
+                        onDismiss()
+                    },
+                )
+            }
+        }
+    }
+
+    if (showCustomDialog) {
+        var minutesInput by remember { mutableStateOf("20") }
+        val parsed = minutesInput.trim().toIntOrNull()?.takeIf { it in 1..480 }
+
+        AlertDialog(
+            onDismissRequest = { showCustomDialog = false },
+            containerColor = Color(0xFF1F1F1F),
+            titleContentColor = YtmColors.White,
+            textContentColor = YtmColors.White,
+            title = {
+                Text(
+                    text = stringResource(R.string.sleep_timer),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = minutesInput,
+                    onValueChange = { raw ->
+                        if (raw.length <= 3 && raw.all { it.isDigit() }) {
+                            minutesInput = raw
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.sleep_timer_minutes_hint),
+                            color = YtmColors.TextMuted,
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = YtmColors.White,
+                        unfocusedTextColor = YtmColors.White,
+                        focusedBorderColor = YtmColors.White,
+                        unfocusedBorderColor = YtmColors.BorderSubtle,
+                        cursorColor = YtmColors.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Surface(
+                    onClick = {
+                        if (parsed != null) {
+                            showCustomDialog = false
+                            onSelectMinutes(parsed)
+                            onDismiss()
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = if (parsed != null) YtmColors.White else Color(0xFF444444),
+                ) {
+                    Text(
+                        text = stringResource(R.string.set_timer),
+                        color = if (parsed != null) YtmColors.Black else Color(0xFF999999),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDialog = false }) {
+                    Text(
+                        text = stringResource(R.string.cancel),
+                        color = YtmColors.TextSecondary,
+                    )
+                }
+            },
+        )
+    }
 }

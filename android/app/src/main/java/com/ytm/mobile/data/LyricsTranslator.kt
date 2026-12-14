@@ -35,6 +35,7 @@ data class LyricsEnrichment(
 
 object LyricsTranslator {
     private const val CACHE_DIR_NAME = "lyrics_translations"
+    private const val OFFLINE_DIR_NAME = "offline_lyrics_translations"
     private const val MAX_LINES_PER_BATCH = 14
     private const val MAX_CHARS_PER_BATCH = 1_100
 
@@ -70,15 +71,26 @@ object LyricsTranslator {
         context: Context,
         videoId: String,
         source: FfiLyricsSource,
+        persistOffline: Boolean = false,
     ): LyricsEnrichment? = withContext(Dispatchers.IO) {
         if (source.lines.isEmpty()) return@withContext null
 
         val cacheKey = buildCacheKey(videoId, source.providerKey, source.lines.size)
-        memoryCache[cacheKey]?.let { return@withContext it }
-
         val cacheFile = cacheFileFor(context, cacheKey)
-        readDiskCache(cacheFile)?.let { cached ->
+        val offlineFile = offlineFileFor(context, cacheKey)
+
+        memoryCache[cacheKey]?.let { cached ->
+            if (persistOffline && !offlineFile.exists()) {
+                writeDiskCache(offlineFile, cached)
+            }
+            return@withContext cached
+        }
+
+        (readDiskCache(offlineFile) ?: readDiskCache(cacheFile))?.let { cached ->
             memoryCache[cacheKey] = cached
+            if (persistOffline && !offlineFile.exists()) {
+                writeDiskCache(offlineFile, cached)
+            }
             return@withContext cached
         }
 
@@ -163,6 +175,9 @@ object LyricsTranslator {
         )
         memoryCache[cacheKey] = enrichment
         writeDiskCache(cacheFile, enrichment)
+        if (persistOffline) {
+            writeDiskCache(offlineFile, enrichment)
+        }
         enrichment
     }
 
@@ -319,6 +334,14 @@ object LyricsTranslator {
 
     private fun cacheFileFor(context: Context, key: String): File {
         val dir = File(context.applicationContext.cacheDir, CACHE_DIR_NAME)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return File(dir, "$key.json")
+    }
+
+    private fun offlineFileFor(context: Context, key: String): File {
+        val dir = File(context.applicationContext.filesDir, OFFLINE_DIR_NAME)
         if (!dir.exists()) {
             dir.mkdirs()
         }

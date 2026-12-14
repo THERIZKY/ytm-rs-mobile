@@ -65,9 +65,11 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
 
     var menuTrack by remember { mutableStateOf<FfiTrack?>(null) }
     var menuPlaylistIdForRemoval by remember { mutableStateOf<String?>(null) }
+    var menuOpenedFromPlayer by remember { mutableStateOf(false) }
     var playlistPickerTrack by remember { mutableStateOf<FfiTrack?>(null) }
     var pendingTrackForNewPlaylist by remember { mutableStateOf<FfiTrack?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
 
     // Continuous 0f..1f gesture progress states for smooth swipe transitions
     val playerExpandProgress = remember { Animatable(0f) }
@@ -119,12 +121,14 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
     }
 
     val activeDetail = state.navigation.activeDetail
+    val isSettingsOpen = state.navigation.isSettingsOpen
     val isPlayerOverlayVisible by remember {
         derivedStateOf { playerExpandProgress.value > 0.001f }
     }
-    val canHandleBack by remember(activeDetail, currentTrack) {
+    val canHandleBack by remember(activeDetail, isSettingsOpen, currentTrack) {
         derivedStateOf {
             (currentTrack != null && (drawerExpandProgress.value > 0.2f || playerExpandProgress.value > 0.2f)) ||
+                isSettingsOpen ||
                 activeDetail != null
         }
     }
@@ -139,6 +143,10 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 viewModel.setPlayerExpanded(false)
             }
 
+            isSettingsOpen -> {
+                viewModel.closeSettings()
+            }
+
             activeDetail != null -> {
                 viewModel.popDetail()
             }
@@ -150,9 +158,10 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
     val contentBottomPadding = if (hasMiniPlayer) 168.dp else 96.dp
     val libraryFabBottomPadding = if (hasMiniPlayer) 164.dp else 88.dp
 
-    val openTrackMenu: (FfiTrack, String?) -> Unit = { track, removablePlaylistId ->
+    val openTrackMenu: (FfiTrack, String?, Boolean) -> Unit = { track, removablePlaylistId, fromPlayer ->
         menuTrack = track
         menuPlaylistIdForRemoval = removablePlaylistId
+        menuOpenedFromPlayer = fromPlayer
     }
 
     BoxWithConstraints(
@@ -192,7 +201,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onPlayCollection = { tracks, index, label ->
                         viewModel.playCollection(tracks, index, label, openPlayer = false)
                     },
-                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null, false) },
                     onAlbumClick = { album ->
                         viewModel.openCollection(
                             browseId = album.browseId,
@@ -212,6 +221,9 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     },
                     onRefresh = viewModel::refreshHomeFeed,
                     onOpenSearch = { viewModel.selectTab(AppTab.SEARCH) },
+                    onOpenSettings = viewModel::openSettings,
+                    downloadedIds = state.downloads.downloadedIds,
+                    downloadProgressById = state.downloads.progressById,
                 )
             }
 
@@ -233,7 +245,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onSingleTrackClick = { track ->
                         viewModel.playSingleTrackWithRadio(track, openPlayer = true)
                     },
-                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null, false) },
                     onTopResultClick = viewModel::onTopResultCardClicked,
                     onTopResultQuickPlay = viewModel::onTopResultQuickPlay,
                     onArtistClick = { artist ->
@@ -268,6 +280,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
             AppTab.LIBRARY -> {
                 LibraryScreen(
                     libraryState = state.library,
+                    downloadsState = state.downloads,
                     quickPicks = state.home.quickPicks,
                     currentTrackId = currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
@@ -275,6 +288,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onSelectFilter = viewModel::selectLibraryFilter,
                     onToggleGridView = viewModel::toggleLibraryGridView,
                     onOpenSearch = { viewModel.selectTab(AppTab.SEARCH) },
+                    onOpenSettings = viewModel::openSettings,
                     onSearchQuery = { query ->
                         viewModel.selectTab(AppTab.SEARCH)
                         viewModel.onHistoryItemClicked(query)
@@ -292,10 +306,16 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                         )
                     },
                     onOpenMix = viewModel::openLocalMix,
-                    onPlayCollection = { tracks, index, label ->
-                        viewModel.playCollection(tracks, index, label, openPlayer = false)
+                    onPlayCollection = { tracks, index, label, autoMix ->
+                        viewModel.playCollection(
+                            tracks = tracks,
+                            startIndex = index,
+                            sourceLabel = label,
+                            openPlayer = false,
+                            autoMixEnabled = autoMix,
+                        )
                     },
-                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null, false) },
                     onNewPlaylistClick = {
                         pendingTrackForNewPlaylist = null
                         showCreatePlaylistDialog = true
@@ -318,6 +338,15 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                         liveTracks = state.library.likedTracks
                         liveTitle = activeDetail.title
                         liveSubtitle = if (liveTracks.size == 1) "Auto playlist • 1 song" else "Auto playlist • ${liveTracks.size} songs"
+                        liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
+                        removablePlaylistId = null
+                    }
+
+                    activeDetail.id == "downloads" -> {
+                        liveTracks = state.downloads.tracks.map { it.track }
+                        liveTitle = activeDetail.title
+                        val countLabel = if (liveTracks.size == 1) "1 song" else "${liveTracks.size} songs"
+                        liveSubtitle = "$countLabel • ${formatByteSize(state.downloads.totalSizeBytes)}"
                         liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
                         removablePlaylistId = null
                     }
@@ -353,9 +382,16 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     subtitle = liveSubtitle,
                     coverUrl = liveCoverUrl,
                     tracks = liveTracks,
+                    downloadedIds = state.downloads.downloadedIds,
+                    downloadProgressById = state.downloads.progressById,
                     currentTrackId = currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     onBack = viewModel::popDetail,
+                    onDownloadAll = if (activeDetail.id != "downloads") {
+                        { viewModel.downloadTracksBatch(liveTracks) }
+                    } else {
+                        null
+                    },
                     onDeletePlaylist = if (activeDetail.isCustomPlaylist) {
                         { viewModel.deleteLocalPlaylist(activeDetail.id) }
                     } else {
@@ -364,11 +400,18 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onPlayTracks = { tracks, index ->
                         val sourceLabel = when (activeDetail.id) {
                             "liked_songs" -> "Playing from Liked Songs"
+                            "downloads" -> "Playing from Downloads"
                             else -> "Playing from $liveTitle"
                         }
-                        viewModel.playCollection(tracks, index, sourceLabel = sourceLabel, openPlayer = false)
+                        viewModel.playCollection(
+                            tracks = tracks,
+                            startIndex = index,
+                            sourceLabel = sourceLabel,
+                            openPlayer = false,
+                            autoMixEnabled = activeDetail.id != "downloads",
+                        )
                     },
-                    onTrackMoreClick = { track -> openTrackMenu(track, removablePlaylistId) },
+                    onTrackMoreClick = { track -> openTrackMenu(track, removablePlaylistId, false) },
                 )
             }
 
@@ -388,7 +431,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                             openPlayer = false,
                         )
                     },
-                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null, false) },
                     onStartRadio = viewModel::playArtistRadio,
                     onAlbumClick = { album ->
                         viewModel.openCollection(
@@ -436,6 +479,8 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     isLoading = activeDetail.isLoading,
                     errorMessage = activeDetail.errorMessage,
                     isSaved = isSaved,
+                    downloadedIds = state.downloads.downloadedIds,
+                    downloadProgressById = state.downloads.progressById,
                     currentTrackId = currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     onBack = viewModel::popDetail,
@@ -449,6 +494,9 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                             thumbnailUrl = colThumb,
                         )
                     },
+                    onDownloadAll = {
+                        viewModel.downloadTracksBatch(details?.tracks.orEmpty())
+                    },
                     onPlayTracks = { tracks, index ->
                         val sourceLabel = if (colIsAlbum) {
                             "Playing from Album"
@@ -457,11 +505,29 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                         }
                         viewModel.playCollection(tracks, index, sourceLabel = sourceLabel, openPlayer = false)
                     },
-                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null, false) },
                 )
             }
 
             null -> Unit
+        }
+
+        // Settings Screen overlay (opened from Home / Library gear icon)
+        if (isSettingsOpen) {
+            SettingsScreen(
+                settingsState = state.settings,
+                downloadedCount = state.downloads.tracks.size,
+                bottomContentPadding = contentBottomPadding,
+                onBack = viewModel::closeSettings,
+                onSelectAudioQuality = viewModel::setAudioQuality,
+                onToggleVolumeNormalization = viewModel::setVolumeNormalizationEnabled,
+                onSelectCacheLimitMb = viewModel::setStreamCacheLimitMb,
+                onClearStreamCache = viewModel::clearStreamCache,
+                onDeleteAllDownloads = viewModel::deleteAllDownloads,
+                onToggleBluetoothAutoResume = viewModel::setBluetoothAutoResumeEnabled,
+                onSyncEqualizer = viewModel::syncEqualizer,
+                onUpdateEqualizer = viewModel::updateEqualizerConfig,
+            )
         }
 
         // Floating Mini-Player (swipe UP expands smoothly to Full Now Playing) + Bottom Navigation Bar
@@ -523,6 +589,9 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 durationMs = state.playback.durationMs,
                 repeatOneEnabled = state.playback.repeatOneEnabled,
                 isLiked = state.isCurrentTrackLiked,
+                isDownloaded = state.isTrackDownloaded(currentTrack.id),
+                downloadProgress = state.downloadProgress(currentTrack.id),
+                sleepTimerState = state.sleepTimer,
                 hasLyrics = state.lyrics.activeSource?.lines?.isNotEmpty() == true,
                 isDrawerExpandedState = state.navigation.isDrawerExpanded,
                 drawerTab = state.navigation.drawerTab,
@@ -536,8 +605,12 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 onSelectLyricsProvider = viewModel::selectLyricsProvider,
                 onDismiss = { viewModel.setPlayerExpanded(false) },
                 onToggleLike = viewModel::toggleLikeCurrentTrack,
+                onDownloadClick = { viewModel.downloadTrack(currentTrack) },
+                onCancelDownloadClick = { viewModel.cancelDownload(currentTrack.id) },
+                onRemoveDownloadClick = { viewModel.removeDownload(currentTrack) },
+                onOpenSleepTimer = { showSleepTimerSheet = true },
                 onSaveToPlaylist = { playlistPickerTrack = currentTrack },
-                onOpenTrackMenu = { openTrackMenu(currentTrack, null) },
+                onOpenTrackMenu = { openTrackMenu(currentTrack, null, true) },
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onSeekTo = viewModel::seekTo,
                 onSkipPrevious = viewModel::skipToPrevious,
@@ -570,24 +643,47 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
     val selectedMenuTrack = menuTrack
     if (selectedMenuTrack != null) {
         val targetPlaylistId = menuPlaylistIdForRemoval
+        val showSleepTimerInMenu = menuOpenedFromPlayer
         TrackActionBottomSheet(
             track = selectedMenuTrack,
             isLiked = state.isTrackLiked(selectedMenuTrack.id),
+            isDownloaded = state.isTrackDownloaded(selectedMenuTrack.id),
+            downloadProgress = state.downloadProgress(selectedMenuTrack.id),
             canRemoveFromPlaylist = targetPlaylistId != null,
             onDismiss = {
                 menuTrack = null
                 menuPlaylistIdForRemoval = null
+                menuOpenedFromPlayer = false
             },
             onPlayNext = { viewModel.playNext(selectedMenuTrack) },
             onAddToQueue = { viewModel.addToQueue(selectedMenuTrack) },
             onToggleLike = { viewModel.toggleLikeTrack(selectedMenuTrack) },
+            onDownloadClick = { viewModel.downloadTrack(selectedMenuTrack) },
+            onCancelDownloadClick = { viewModel.cancelDownload(selectedMenuTrack.id) },
+            onRemoveDownloadClick = { viewModel.removeDownload(selectedMenuTrack) },
             onSaveToPlaylist = { playlistPickerTrack = selectedMenuTrack },
             onGoToArtist = { viewModel.goToArtistForTrack(selectedMenuTrack) },
+            onOpenSleepTimer = if (showSleepTimerInMenu) {
+                { showSleepTimerSheet = true }
+            } else {
+                null
+            },
             onRemoveFromPlaylist = if (targetPlaylistId != null) {
                 { viewModel.removeTrackFromPlaylist(targetPlaylistId, selectedMenuTrack.id) }
             } else {
                 null
             },
+        )
+    }
+
+    // Sleep Timer Bottom Sheet
+    if (showSleepTimerSheet) {
+        SleepTimerBottomSheet(
+            sleepTimerState = state.sleepTimer,
+            onDismiss = { showSleepTimerSheet = false },
+            onSelectMinutes = viewModel::setSleepTimerMinutes,
+            onSelectEndOfTrack = viewModel::setSleepTimerEndOfTrack,
+            onTurnOff = viewModel::cancelSleepTimer,
         )
     }
 

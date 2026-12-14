@@ -43,6 +43,7 @@ class PlayerConnection(context: Context) {
     private var controller: MediaController? = null
     private var positionPollJob: Job? = null
     private var pendingPlayIndex: Int? = null
+    private var pendingSleepCommand: Pair<String, Int>? = null
     private var highFrequencyPolling: Boolean = false
 
     private val _snapshot = MutableStateFlow(PlaybackSnapshot())
@@ -87,6 +88,10 @@ class PlayerConnection(context: Context) {
             pendingPlayIndex?.let { index ->
                 pendingPlayIndex = null
                 sendPlayIndex(index)
+            }
+            pendingSleepCommand?.let { (mode, mins) ->
+                pendingSleepCommand = null
+                sendSleepTimerCommand(mode, mins)
             }
         }
     }
@@ -168,6 +173,25 @@ class PlayerConnection(context: Context) {
         controller?.seekToPrevious()
     }
 
+    fun setSleepTimerMinutes(minutes: Int) {
+        sendSleepTimerCommand("minutes", minutes.coerceIn(1, 480))
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        sendSleepTimerCommand("end_of_track", 0)
+    }
+
+    fun cancelSleepTimer() {
+        sendSleepTimerCommand("off", 0)
+    }
+
+    fun syncEqualizer() {
+        controller?.sendCustomCommand(
+            SessionCommand(PlaybackCommands.ACTION_SYNC_EQUALIZER, Bundle.EMPTY),
+            Bundle.EMPTY,
+        )
+    }
+
     fun release() {
         positionPollJob?.cancel()
         controller?.let {
@@ -182,6 +206,19 @@ class PlayerConnection(context: Context) {
         val c = controller ?: return
         val args = Bundle().apply { putInt(PlaybackCommands.EXTRA_INDEX, index) }
         c.sendCustomCommand(SessionCommand(PlaybackCommands.ACTION_PLAY_INDEX, Bundle.EMPTY), args)
+    }
+
+    private fun sendSleepTimerCommand(mode: String, minutes: Int) {
+        val c = controller
+        if (c == null) {
+            pendingSleepCommand = mode to minutes
+            return
+        }
+        val args = Bundle().apply {
+            putString(PlaybackCommands.EXTRA_SLEEP_MODE, mode)
+            putInt(PlaybackCommands.EXTRA_SLEEP_MINUTES, minutes)
+        }
+        c.sendCustomCommand(SessionCommand(PlaybackCommands.ACTION_SET_SLEEP_TIMER, Bundle.EMPTY), args)
     }
 
     private fun syncFromController() {

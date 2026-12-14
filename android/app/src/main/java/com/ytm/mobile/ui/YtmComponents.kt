@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -202,6 +204,8 @@ fun YtmTrackRow(
     isPlayingTrack: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isDownloaded: Boolean = false,
+    downloadProgress: Float? = null,
     highlightBackground: Color = Color.Transparent,
     onMoreClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
@@ -246,6 +250,26 @@ fun YtmTrackRow(
             )
             Spacer(modifier = Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (downloadProgress != null) {
+                    CircularProgressIndicator(
+                        progress = { downloadProgress.coerceIn(0.05f, 1f) },
+                        color = YtmColors.White,
+                        trackColor = Color(0x33FFFFFF),
+                        strokeWidth = 1.6.dp,
+                        modifier = Modifier
+                            .padding(end = 5.dp)
+                            .size(12.dp),
+                    )
+                } else if (isDownloaded) {
+                    Icon(
+                        imageVector = Icons.Rounded.DownloadDone,
+                        contentDescription = stringResource(R.string.downloaded),
+                        tint = YtmColors.TextSecondary,
+                        modifier = Modifier
+                            .padding(end = 5.dp)
+                            .size(14.dp),
+                    )
+                }
                 if (track.explicit) {
                     Box(
                         modifier = Modifier

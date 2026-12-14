@@ -1,6 +1,7 @@
 package com.ytm.mobile.data
 
 import com.ytm.mobile.ffi.FfiArtistDetails
+import com.ytm.mobile.ffi.FfiAudioQuality
 import com.ytm.mobile.ffi.FfiCollectionDetails
 import com.ytm.mobile.ffi.FfiException
 import com.ytm.mobile.ffi.FfiLyrics
@@ -13,8 +14,7 @@ import com.ytm.mobile.ffi.getLyricsDetailed
 import com.ytm.mobile.ffi.getPlaylistOrAlbum
 import com.ytm.mobile.ffi.getRadio
 import com.ytm.mobile.ffi.getRadioQueue
-import com.ytm.mobile.ffi.getStreamUrl
-import com.ytm.mobile.ffi.getStreamUrlWithOptions
+import com.ytm.mobile.ffi.getStreamUrlWithQuality
 import com.ytm.mobile.ffi.searchAll
 import com.ytm.mobile.ffi.searchTracks
 import kotlinx.coroutines.Dispatchers
@@ -40,14 +40,17 @@ object YtmRepository {
         getPlaylistOrAlbum(browseId.trim())
     }
 
-    suspend fun resolveStream(videoId: String, preferHls: Boolean = false): FfiStreamInfo =
-        withContext(Dispatchers.IO) {
-            if (preferHls) {
-                getStreamUrlWithOptions(videoId, preferHls = true)
-            } else {
-                getStreamUrl(videoId)
-            }
-        }
+    suspend fun resolveStream(
+        videoId: String,
+        preferHls: Boolean = false,
+        quality: AudioQualityPref = AudioQualityPref.NORMAL,
+    ): FfiStreamInfo = withContext(Dispatchers.IO) {
+        getStreamUrlWithQuality(
+            videoId = videoId,
+            preferHls = preferHls,
+            quality = quality.toFfiQuality(),
+        )
+    }
 
     suspend fun fetchLyrics(track: FfiTrack): FfiLyrics = withContext(Dispatchers.IO) {
         if (track.durationSecs != null || track.album != null) {
@@ -85,5 +88,11 @@ object YtmRepository {
         is FfiException.Init -> "Core initialization failed: ${error.msg}"
         is FfiException.Internal -> error.msg
         else -> error.localizedMessage ?: "Unexpected error"
+    }
+
+    private fun AudioQualityPref.toFfiQuality(): FfiAudioQuality = when (this) {
+        AudioQualityPref.LOW -> FfiAudioQuality.LOW
+        AudioQualityPref.NORMAL -> FfiAudioQuality.NORMAL
+        AudioQualityPref.HIGH -> FfiAudioQuality.HIGH
     }
 }

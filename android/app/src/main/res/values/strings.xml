@@ -91,4 +91,43 @@
     <string name="more_options">More options</string>
     <string name="cast">Cast</string>
     <string name="explicit_badge">E</string>
+
+    <!-- Offline Downloads -->
+    <string name="downloads">Downloads</string>
+    <string name="download">Download</string>
+    <string name="downloaded">Downloaded</string>
+    <string name="downloading">Downloading…</string>
+    <string name="download_all">Download all</string>
+    <string name="remove_download">Remove download</string>
+    <string name="cancel_download">Cancel download</string>
+
+    <!-- Settings, Equalizer, Sleep Timer & Bluetooth -->
+    <string name="settings_title">Settings</string>
+    <string name="audio_playback">Audio playback</string>
+    <string name="audio_quality">Audio quality</string>
+    <string name="quality_low">Low (Data saver)</string>
+    <string name="quality_normal">Normal (Default)</string>
+    <string name="quality_high">High (Best audio)</string>
+    <string name="volume_normalization">Volume normalization</string>
+    <string name="volume_normalization_subtitle">Balance loudness across songs</string>
+    <string name="equalizer">Equalizer</string>
+    <string name="open_equalizer">Open equalizer</string>
+    <string name="equalizer_subtitle">Adjust frequency bands and bass boost</string>
+    <string name="bass_boost">Bass boost</string>
+    <string name="listening_comfort">Playback behavior</string>
+    <string name="bluetooth_auto_resume">Bluetooth &amp; headset auto-resume</string>
+    <string name="bluetooth_auto_resume_subtitle">Automatically resume playback when headphones connect</string>
+    <string name="storage_and_cache">Storage &amp; cache</string>
+    <string name="stream_cache">Stream cache</string>
+    <string name="stream_cache_limit">Stream cache limit</string>
+    <string name="downloaded_songs">Downloaded songs</string>
+    <string name="clear_stream_cache">Clear stream cache</string>
+    <string name="delete_all_downloads">Delete all downloads</string>
+    <string name="confirm">Confirm</string>
+    <string name="sleep_timer">Sleep timer</string>
+    <string name="sleep_timer_end_of_track">End of track</string>
+    <string name="sleep_timer_custom">Custom…</string>
+    <string name="sleep_timer_turn_off">Turn off timer</string>
+    <string name="sleep_timer_minutes_hint">Minutes (1–480)</string>
+    <string name="set_timer">Set timer</string>
 </resources>

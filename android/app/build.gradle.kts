@@ -89,8 +89,9 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
 
-    // Async artwork loading, dynamic album art color extraction, and local persistence.
+    // Async artwork loading, dynamic album art color extraction, streaming downloads, and local persistence.
     implementation(libs.coil.compose)
     implementation(libs.androidx.palette.ktx)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.okhttp)
 }

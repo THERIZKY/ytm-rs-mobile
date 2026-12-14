@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,6 +95,9 @@ fun HomeScreen(
     onArtistClick: (FfiArtistItem) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
+    downloadedIds: Set<String> = emptySet(),
+    downloadProgressById: Map<String, Float> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     val targetTopTint = if (currentTrackId != null) {
@@ -207,8 +211,18 @@ fun HomeScreen(
                                 modifier = Modifier.size(22.dp),
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        YtmProfileAvatar()
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = stringResource(R.string.settings_title),
+                                tint = YtmColors.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        YtmProfileAvatar(
+                            modifier = Modifier.clickable(onClick = onOpenSettings),
+                        )
                     }
                 }
 
@@ -340,6 +354,8 @@ fun HomeScreen(
                             YtmTrackRow(
                                 track = track,
                                 isPlayingTrack = track.id == currentTrackId,
+                                isDownloaded = track.id in downloadedIds,
+                                downloadProgress = downloadProgressById[track.id],
                                 onClick = { onSingleTrackClick(track) },
                                 onMoreClick = { onTrackMoreClick(track) },
                             )
@@ -401,6 +417,8 @@ fun HomeScreen(
                             YtmTrackRow(
                                 track = track,
                                 isPlayingTrack = track.id == currentTrackId,
+                                isDownloaded = track.id in downloadedIds,
+                                downloadProgress = downloadProgressById[track.id],
                                 onClick = { onSingleTrackClick(track) },
                                 onMoreClick = { onTrackMoreClick(track) },
                             )

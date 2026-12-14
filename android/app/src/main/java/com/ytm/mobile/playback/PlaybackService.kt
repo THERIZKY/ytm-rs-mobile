@@ -2,7 +2,14 @@ package com.ytm.mobile.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -12,7 +19,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -22,6 +31,9 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytm.mobile.MainActivity
+import com.ytm.mobile.data.AppSettings
+import com.ytm.mobile.data.LocalStorage
+import com.ytm.mobile.data.OfflineDownloadManager
 import com.ytm.mobile.data.YtmRepository
 import com.ytm.mobile.ffi.FfiStreamKind
 import kotlinx.coroutines.CancellationException
@@ -30,8 +42,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArraySet
@@ -41,29 +55,83 @@ import java.util.concurrent.atomic.AtomicReference
  * Background audio playback service built on Media3 [MediaSessionService] and [ExoPlayer].
  *
  * Responsibilities:
- * - Keeps playback running in a foreground service with lockscreen notification & Bluetooth AVRCP controls.
- * - Attaches the exact `User-Agent` returned by Rust's `getStreamUrl()` to every progressive/HLS HTTP request.
- * - Handles Next/Previous commands and automatic queue advancement even when the UI is in the background.
- * - Automatically falls back from progressive to HLS (itag 234) if googlevideo rejects a progressive stream.
- * - Continues queues with Auto-Mix Radio when nearing the last 2 tracks of an album/playlist/radio queue.
+ * - Smart LRU audio stream caching via [AudioCacheManager] (`SimpleCache` + `CacheDataSource.Factory`).
+ * - Offline-first playback: plays downloaded `filesDir/downloads/<videoId>.audio` directly via
+ *   `Uri.fromFile` with zero network or Rust calls.
+ * - Real-time Volume Normalization (`DynamicsProcessing` / `LoudnessEnhancer`) & fallback 5-band
+ *   Equalizer + Bass Boost via [AudioEffectsController], cleanly released in [onDestroy].
+ * - Background Sleep Timer with 3-second smooth volume fade-out and automatic volume reset to 1.0f.
+ * - Permission-free Bluetooth / Wired Headset Auto-Resume via [AudioManager.registerAudioDeviceCallback].
+ * - Automatic HLS fallback and Radio Auto-Mix queue continuation.
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val activeUserAgent = AtomicReference(DEFAULT_USER_AGENT)
+    private val audioEffects = AudioEffectsController()
 
+    private lateinit var localStorage: LocalStorage
+    private lateinit var audioManager: AudioManager
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var forwardingPlayer: YtmForwardingPlayer
     private var mediaSession: MediaSession? = null
 
+    @Volatile
+    private var currentSettings: AppSettings = AppSettings()
+
+    private var serviceCreatedAtElapsedMs: Long = 0L
     private var resolveJob: Job? = null
     private var radioTailJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var bluetoothResumeJob: Job? = null
     private var autoMixSeededKey: Pair<Long, String>? = null
     private var hlsFallbackAttemptedForTrackId: String? = null
 
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            // Ignore the initial synthetic callback triggered immediately upon registration
+            if (SystemClock.elapsedRealtime() - serviceCreatedAtElapsedMs < INITIAL_DEVICE_CALLBACK_IGNORE_MS) {
+                return
+            }
+            if (!currentSettings.bluetoothAutoResumeEnabled) return
+            val hasExternalAudioSink = addedDevices.any(::isAutoResumeOutputDevice)
+            if (!hasExternalAudioSink) return
+
+            val queueState = PlaybackQueueStore.state.value
+            if (queueState.currentTrack == null) return
+            if (exoPlayer.isPlaying || exoPlayer.playWhenReady) return
+
+            bluetoothResumeJob?.cancel()
+            bluetoothResumeJob = serviceScope.launch {
+                // Allow Bluetooth A2DP / BLE audio routing to stabilize before resuming
+                delay(BLUETOOTH_RESUME_DELAY_MS)
+                if (!currentSettings.bluetoothAutoResumeEnabled) return@launch
+                if (exoPlayer.isPlaying || exoPlayer.playWhenReady) return@launch
+                val latestQueue = PlaybackQueueStore.state.value
+                if (latestQueue.currentTrack == null) return@launch
+
+                if (exoPlayer.mediaItemCount > 0 && exoPlayer.playbackState != Player.STATE_IDLE) {
+                    if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                        exoPlayer.seekTo(0L)
+                    }
+                    exoPlayer.volume = 1.0f
+                    exoPlayer.play()
+                } else if (latestQueue.currentIndex >= 0) {
+                    playQueueIndex(latestQueue.currentIndex)
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        serviceCreatedAtElapsedMs = SystemClock.elapsedRealtime()
+        localStorage = LocalStorage(this)
+        audioManager = getSystemService(AudioManager::class.java)
+        OfflineDownloadManager.initialize(this)
+
+        val cache = AudioCacheManager.getOrCreateCache(this, currentSettings.streamCacheLimitMb)
 
         val httpDataSourceFactory = DataSource.Factory {
             DefaultHttpDataSource.Factory()
@@ -74,6 +142,15 @@ class PlaybackService : MediaSessionService() {
                 .createDataSource()
         }
 
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(httpDataSourceFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        // DefaultDataSource routes `file://` directly to FileDataSource (bypassing HTTP & SimpleCache)
+        // while routing `http://` & `https://` through CacheDataSource -> SimpleCache -> DefaultHttpDataSource.
+        val unifiedDataSourceFactory = DefaultDataSource.Factory(this, cacheDataSourceFactory)
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -81,13 +158,16 @@ class PlaybackService : MediaSessionService() {
 
         exoPlayer = ExoPlayer.Builder(this)
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(this).setDataSourceFactory(httpDataSourceFactory)
+                DefaultMediaSourceFactory(this).setDataSourceFactory(unifiedDataSourceFactory),
             )
             .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
 
         exoPlayer.addListener(playerListener)
+        if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+            audioEffects.attachToSession(exoPlayer.audioSessionId)
+        }
 
         forwardingPlayer = YtmForwardingPlayer(
             player = exoPlayer,
@@ -113,6 +193,13 @@ class PlaybackService : MediaSessionService() {
             .setCallback(sessionCallback)
             .build()
 
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
+
+        observeQueueCommands()
+        observeSettings()
+    }
+
+    private fun observeQueueCommands() {
         serviceScope.launch {
             PlaybackQueueStore.state
                 .map { it.hasNext to it.hasPrevious }
@@ -120,6 +207,27 @@ class PlaybackService : MediaSessionService() {
                 .collect {
                     forwardingPlayer.notifyQueueCommandsChanged()
                 }
+        }
+    }
+
+    private fun observeSettings() {
+        serviceScope.launch {
+            var lastCacheLimitMb = -1
+            localStorage.appSettings.collect { settings ->
+                currentSettings = settings
+                audioEffects.setNormalization(settings.volumeNormalizationEnabled)
+                audioEffects.applyEqualizerConfig(
+                    enabled = settings.equalizerEnabled,
+                    bandLevelsMb = settings.equalizerBandLevelsMb,
+                    bassBoostStrength = settings.bassBoostStrength,
+                )
+                if (lastCacheLimitMb != settings.streamCacheLimitMb) {
+                    lastCacheLimitMb = settings.streamCacheLimitMb
+                    launch(Dispatchers.IO) {
+                        AudioCacheManager.updateLimitMb(this@PlaybackService, settings.streamCacheLimitMb)
+                    }
+                }
+            }
         }
     }
 
@@ -134,8 +242,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
         resolveJob?.cancel()
         radioTailJob?.cancel()
+        sleepTimerJob?.cancel()
+        bluetoothResumeJob?.cancel()
+        PlaybackRuntimeState.setSleepTimer(SleepTimerState.Off)
+        audioEffects.release()
         serviceScope.cancel()
         mediaSession?.run {
             exoPlayer.removeListener(playerListener)
@@ -154,6 +267,8 @@ class PlaybackService : MediaSessionService() {
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 .buildUpon()
                 .add(SessionCommand(PlaybackCommands.ACTION_PLAY_INDEX, Bundle.EMPTY))
+                .add(SessionCommand(PlaybackCommands.ACTION_SET_SLEEP_TIMER, Bundle.EMPTY))
+                .add(SessionCommand(PlaybackCommands.ACTION_SYNC_EQUALIZER, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(commands)
@@ -166,22 +281,100 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction == PlaybackCommands.ACTION_PLAY_INDEX) {
-                val index = args.getInt(
-                    PlaybackCommands.EXTRA_INDEX,
-                    PlaybackQueueStore.state.value.currentIndex,
-                )
-                playQueueIndex(index)
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            when (customCommand.customAction) {
+                PlaybackCommands.ACTION_PLAY_INDEX -> {
+                    val index = args.getInt(
+                        PlaybackCommands.EXTRA_INDEX,
+                        PlaybackQueueStore.state.value.currentIndex,
+                    )
+                    playQueueIndex(index)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                PlaybackCommands.ACTION_SET_SLEEP_TIMER -> {
+                    val mode = args.getString(PlaybackCommands.EXTRA_SLEEP_MODE, "off")
+                    val minutes = args.getInt(PlaybackCommands.EXTRA_SLEEP_MINUTES, 0)
+                    applySleepTimerCommand(mode, minutes)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                PlaybackCommands.ACTION_SYNC_EQUALIZER -> {
+                    if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                        audioEffects.attachToSession(exoPlayer.audioSessionId)
+                    }
+                    audioEffects.ensureEqualizerReady()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
             }
             return super.onCustomCommand(session, controller, customCommand, args)
         }
     }
 
+    private fun applySleepTimerCommand(mode: String, minutes: Int) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        exoPlayer.volume = 1.0f
+
+        when (mode) {
+            "end_of_track" -> {
+                PlaybackRuntimeState.setSleepTimer(SleepTimerState.EndOfTrack)
+            }
+
+            "minutes" -> {
+                val safeMinutes = minutes.coerceIn(1, 480)
+                val totalMs = safeMinutes * 60_000L
+                val endElapsedMs = SystemClock.elapsedRealtime() + totalMs
+                PlaybackRuntimeState.setSleepTimer(SleepTimerState.Countdown(totalMs, totalMs))
+
+                sleepTimerJob = serviceScope.launch {
+                    while (isActive) {
+                        val remainingMs = (endElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                        if (remainingMs <= 0L) {
+                            exoPlayer.pause()
+                            exoPlayer.volume = 1.0f
+                            PlaybackRuntimeState.setSleepTimer(SleepTimerState.Off)
+                            PlaybackRuntimeState.emitSleepTimerPaused()
+                            break
+                        }
+                        PlaybackRuntimeState.setSleepTimer(SleepTimerState.Countdown(remainingMs, totalMs))
+                        if (remainingMs <= SLEEP_FADE_OUT_MS) {
+                            val fadeVol = (remainingMs.toFloat() / SLEEP_FADE_OUT_MS.toFloat())
+                                .coerceIn(0.02f, 1.0f)
+                            exoPlayer.volume = fadeVol
+                            delay(100L)
+                        } else {
+                            if (exoPlayer.volume != 1.0f) {
+                                exoPlayer.volume = 1.0f
+                            }
+                            delay(minOf(500L, remainingMs - SLEEP_FADE_OUT_MS).coerceAtLeast(100L))
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                PlaybackRuntimeState.setSleepTimer(SleepTimerState.Off)
+            }
+        }
+    }
+
     private val playerListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            audioEffects.attachToSession(audioSessionId)
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED && PlaybackQueueStore.state.value.hasNext) {
-                skipToNext()
+            if (playbackState == Player.STATE_ENDED) {
+                if (PlaybackRuntimeState.sleepTimer.value == SleepTimerState.EndOfTrack) {
+                    exoPlayer.pause()
+                    exoPlayer.volume = 1.0f
+                    PlaybackRuntimeState.setSleepTimer(SleepTimerState.Off)
+                    PlaybackRuntimeState.emitSleepTimerPaused()
+                    return
+                }
+                if (PlaybackQueueStore.state.value.hasNext) {
+                    skipToNext()
+                }
             }
         }
 
@@ -193,7 +386,10 @@ class PlaybackService : MediaSessionService() {
 
             // If googlevideo rejects a progressive stream (e.g. HTTP 403 / 1 MiB cutoff),
             // retry once using HLS (itag 234) and resume from the last position.
-            if (stream?.kind == FfiStreamKind.PROGRESSIVE && hlsFallbackAttemptedForTrackId != track.id) {
+            if (!queueState.isPlayingOffline &&
+                stream?.kind == FfiStreamKind.PROGRESSIVE &&
+                hlsFallbackAttemptedForTrackId != track.id
+            ) {
                 Log.w(TAG, "Progressive stream failed for ${track.id}; retrying with HLS", error)
                 hlsFallbackAttemptedForTrackId = track.id
                 playQueueIndex(
@@ -244,11 +440,38 @@ class PlaybackService : MediaSessionService() {
         resolveJob?.cancel()
         resolveJob = serviceScope.launch {
             try {
-                val streamInfo = YtmRepository.resolveStream(track.id, preferHls = preferHls)
+                // 1. Offline-first check: play downloaded local file directly without touching Rust / internet!
+                val offlineEntry = OfflineDownloadManager.getValidOfflineTrackSuspend(
+                    context = this@PlaybackService,
+                    videoId = track.id,
+                )
+                if (offlineEntry != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        PlaybackQueueStore.setPlayingOffline()
+                        audioEffects.updateTrackLoudness(null)
+                        val mediaItem = TrackMediaMapper.toOfflineMediaItem(track, offlineEntry)
+                        exoPlayer.volume = 1.0f
+                        exoPlayer.setMediaItem(mediaItem, startPositionMs)
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                        forwardingPlayer.notifyQueueCommandsChanged()
+                    }
+                    return@launch
+                }
+
+                // 2. Online stream resolution honoring user's Audio Quality preference
+                val quality = currentSettings.audioQuality
+                val streamInfo = YtmRepository.resolveStream(
+                    videoId = track.id,
+                    preferHls = preferHls,
+                    quality = quality,
+                )
                 withContext(Dispatchers.Main.immediate) {
                     activeUserAgent.set(streamInfo.userAgent.ifBlank { DEFAULT_USER_AGENT })
                     PlaybackQueueStore.setResolvedStream(streamInfo)
-                    val mediaItem = TrackMediaMapper.toMediaItem(track, streamInfo)
+                    audioEffects.updateTrackLoudness(streamInfo.loudnessDb)
+                    val mediaItem = TrackMediaMapper.toMediaItem(track, streamInfo, quality)
+                    exoPlayer.volume = 1.0f
                     exoPlayer.setMediaItem(mediaItem, startPositionMs)
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
@@ -285,6 +508,20 @@ class PlaybackService : MediaSessionService() {
                 Log.w(TAG, "Optional radio continuation failed for ${lastTrack.id}", e)
                 PlaybackQueueStore.setLoadingRadio(targetGeneration, false)
             }
+        }
+    }
+
+    private fun isAutoResumeOutputDevice(device: AudioDeviceInfo): Boolean {
+        if (!device.isSink) return false
+        return when (device.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            -> true
+
+            else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                device.type == AudioDeviceInfo.TYPE_BLE_HEADSET
         }
     }
 
@@ -362,6 +599,9 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val TAG = "PlaybackService"
         private const val RESTART_THRESHOLD_MS = 3_000L
+        private const val SLEEP_FADE_OUT_MS = 3_000L
+        private const val INITIAL_DEVICE_CALLBACK_IGNORE_MS = 1_500L
+        private const val BLUETOOTH_RESUME_DELAY_MS = 650L
         private const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     }

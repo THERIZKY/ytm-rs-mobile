@@ -22,6 +22,28 @@ fun formatDurationSecs(durationSecs: UInt?): String? {
     return formatDurationMs(secs * 1_000L)
 }
 
+fun formatByteSize(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        safe >= gb -> String.format(Locale.US, "%.2f GB", safe / gb)
+        safe >= mb -> String.format(Locale.US, "%.1f MB", safe / mb)
+        safe >= kb -> String.format(Locale.US, "%.0f KB", safe / kb)
+        else -> "0.0 MB"
+    }
+}
+
+fun formatFreqHz(hz: Int): String = when {
+    hz >= 1_000 -> {
+        val khz = hz / 1_000.0
+        if (khz % 1.0 == 0.0) String.format(Locale.US, "%.0f kHz", khz)
+        else String.format(Locale.US, "%.1f kHz", khz)
+    }
+    else -> "$hz Hz"
+}
+
 /**
  * Returns the index of the currently active lyric line for [positionMs] via binary search,
  * or `-1` before the first line starts.

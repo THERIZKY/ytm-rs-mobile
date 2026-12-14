@@ -749,6 +749,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_stream_url_with_options(
     ): Int
+    external fun uniffi_ytm_ffi_checksum_func_get_stream_url_with_quality(
+    ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_suggestions(
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_init_client(
@@ -772,6 +774,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_stream_url(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_stream_url_with_options(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_stream_url_with_quality(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_suggestions(
     ): Int
@@ -824,6 +828,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_stream_url_with_options(`ptr`: Long,`videoId`: RustBuffer.ByValue,`preferHls`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_method_ytmclient_get_stream_url_with_quality(`ptr`: Long,`videoId`: RustBuffer.ByValue,`preferHls`: Byte,`quality`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_suggestions(`ptr`: Long,`input`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_search_all(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -845,6 +851,8 @@ internal object UniffiLib {
     external fun uniffi_ytm_ffi_fn_func_get_stream_url(`videoId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_stream_url_with_options(`videoId`: RustBuffer.ByValue,`preferHls`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_func_get_stream_url_with_quality(`videoId`: RustBuffer.ByValue,`preferHls`: Byte,`quality`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_suggestions(`input`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -997,6 +1005,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ytm_ffi_checksum_func_get_stream_url_with_options() and 0xFFFF) != 54090) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ytm_ffi_checksum_func_get_stream_url_with_quality() and 0xFFFF) != 35040) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ytm_ffi_checksum_func_get_suggestions() and 0xFFFF) != 3447) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1031,6 +1042,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_stream_url_with_options() and 0xFFFF) != 7722) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_stream_url_with_quality() and 0xFFFF) != 40519) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_suggestions() and 0xFFFF) != 40693) {
@@ -1518,6 +1532,8 @@ public interface YtmClientInterface {
     
     fun `getStreamUrlWithOptions`(`videoId`: kotlin.String, `preferHls`: kotlin.Boolean): FfiStreamInfo
     
+    fun `getStreamUrlWithQuality`(`videoId`: kotlin.String, `preferHls`: kotlin.Boolean, `quality`: FfiAudioQuality): FfiStreamInfo
+    
     fun `getSuggestions`(`input`: kotlin.String): List<kotlin.String>
     
     fun `searchAll`(`query`: kotlin.String): FfiSearchResults
@@ -1767,6 +1783,23 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface
         
         FfiConverterString.lower(`videoId`),
         FfiConverterBoolean.lower(`preferHls`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `getStreamUrlWithQuality`(`videoId`: kotlin.String, `preferHls`: kotlin.Boolean, `quality`: FfiAudioQuality): FfiStreamInfo {
+            return FfiConverterTypeFfiStreamInfo.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_ytmclient_get_stream_url_with_quality(
+        it,
+        
+        FfiConverterString.lower(`videoId`),
+        FfiConverterBoolean.lower(`preferHls`),
+        FfiConverterTypeFfiAudioQuality.lower(`quality`),_status)
 }
     }
     )
@@ -2830,6 +2863,44 @@ public object FfiConverterTypeFfiTrack: FfiConverterRustBuffer<FfiTrack> {
 
 
 
+/**
+ * Preferred audio quality tier when resolving streams.
+ */
+
+enum class FfiAudioQuality {
+    
+    LOW,
+    NORMAL,
+    HIGH;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiAudioQuality: FfiConverterRustBuffer<FfiAudioQuality> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiAudioQuality.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiAudioQuality) = 4UL
+
+    override fun write(value: FfiAudioQuality, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 
 
 /**
@@ -3753,6 +3824,23 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
         
         FfiConverterString.lower(`videoId`),
         FfiConverterBoolean.lower(`preferHls`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Extract a playable stream URL honoring the preferred audio quality tier (`Low`, `Normal`, `High`).
+         */
+    @Throws(FfiException::class) fun `getStreamUrlWithQuality`(`videoId`: kotlin.String, `preferHls`: kotlin.Boolean, `quality`: FfiAudioQuality): FfiStreamInfo {
+            return FfiConverterTypeFfiStreamInfo.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_get_stream_url_with_quality(
+    
+        
+        FfiConverterString.lower(`videoId`),
+        FfiConverterBoolean.lower(`preferHls`),
+        FfiConverterTypeFfiAudioQuality.lower(`quality`),_status)
 }
     )
     }

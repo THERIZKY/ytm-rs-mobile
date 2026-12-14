@@ -3,10 +3,15 @@ package com.ytm.mobile.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ytm.mobile.data.AppSettings
+import com.ytm.mobile.data.AudioQualityPref
+import com.ytm.mobile.data.DownloadedTrack
 import com.ytm.mobile.data.LocalPlaylist
 import com.ytm.mobile.data.LocalStorage
 import com.ytm.mobile.data.LyricsEnrichment
 import com.ytm.mobile.data.LyricsTranslator
+import com.ytm.mobile.data.OfflineDownloadManager
+import com.ytm.mobile.data.OfflineLyricsCache
 import com.ytm.mobile.data.PlayHistoryEntry
 import com.ytm.mobile.data.SavedCollection
 import com.ytm.mobile.data.YtmRepository
@@ -21,10 +26,15 @@ import com.ytm.mobile.ffi.FfiStreamKind
 import com.ytm.mobile.ffi.FfiTopResult
 import com.ytm.mobile.ffi.FfiTopResultKind
 import com.ytm.mobile.ffi.FfiTrack
+import com.ytm.mobile.playback.AudioCacheManager
+import com.ytm.mobile.playback.EqualizerState
 import com.ytm.mobile.playback.PlaybackQueueStore
+import com.ytm.mobile.playback.PlaybackRuntimeState
 import com.ytm.mobile.playback.PlaybackSnapshot
 import com.ytm.mobile.playback.PlayerConnection
 import com.ytm.mobile.playback.QueueState
+import com.ytm.mobile.playback.SleepTimerState
+import androidx.media3.common.C
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.DynamicPaletteExtractor
 import kotlinx.coroutines.CancellationException
@@ -150,6 +160,7 @@ data class LyricsUiState(
 data class NavigationUiState(
     val activeTab: AppTab = AppTab.HOME,
     val detailStack: List<DetailPage> = emptyList(),
+    val isSettingsOpen: Boolean = false,
     val isPlayerExpanded: Boolean = false,
     val isDrawerExpanded: Boolean = false,
     val drawerTab: Int = 0, // 0 = UP NEXT, 1 = LYRICS
@@ -158,11 +169,43 @@ data class NavigationUiState(
         get() = detailStack.lastOrNull()
 }
 
+data class DownloadsUiState(
+    val tracks: List<DownloadedTrack> = emptyList(),
+    val progressById: Map<String, Float> = emptyMap(),
+) {
+    val downloadedIds: Set<String> = tracks.mapTo(HashSet(tracks.size)) { it.track.id }
+
+    val totalSizeBytes: Long
+        get() = tracks.sumOf { it.fileSizeBytes }
+
+    fun isDownloaded(videoId: String?): Boolean =
+        !videoId.isNullOrBlank() && videoId in downloadedIds
+
+    fun progressFor(videoId: String?): Float? =
+        if (videoId.isNullOrBlank()) null else progressById[videoId]
+}
+
+data class StorageStats(
+    val streamCacheBytes: Long = 0L,
+    val downloadsBytes: Long = 0L,
+    val isCalculating: Boolean = false,
+)
+
+data class SettingsUiState(
+    val settings: AppSettings = AppSettings(),
+    val storage: StorageStats = StorageStats(),
+    val audioSessionId: Int = C.AUDIO_SESSION_ID_UNSET,
+    val equalizer: EqualizerState = EqualizerState(),
+)
+
 data class MainUiState(
     val navigation: NavigationUiState = NavigationUiState(),
     val home: HomeUiState = HomeUiState(),
     val search: SearchUiState = SearchUiState(),
     val library: LibraryUiState = LibraryUiState(),
+    val downloads: DownloadsUiState = DownloadsUiState(),
+    val settings: SettingsUiState = SettingsUiState(),
+    val sleepTimer: SleepTimerState = SleepTimerState.Off,
     val queue: QueueState = QueueState(),
     val playback: PlaybackSnapshot = PlaybackSnapshot(),
     val lyrics: LyricsUiState = LyricsUiState(),
@@ -183,6 +226,10 @@ data class MainUiState(
     val isCurrentTrackLiked: Boolean
         get() = isTrackLiked(currentTrack?.id)
 
+    fun isTrackDownloaded(videoId: String?): Boolean = downloads.isDownloaded(videoId)
+
+    fun downloadProgress(videoId: String?): Float? = downloads.progressFor(videoId)
+
     fun isCollectionSaved(browseId: String?): Boolean {
         if (browseId.isNullOrBlank()) return false
         return library.savedCollections.any { it.browseId == browseId }
@@ -200,6 +247,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val lyricsState = MutableStateFlow(LyricsUiState())
     private val albumColorsState = MutableStateFlow(AlbumColors.Default)
     private val toastState = MutableStateFlow<String?>(null)
+    private val storageStatsState = MutableStateFlow(StorageStats())
 
     private var homeLoadJob: Job? = null
     private var searchJob: Job? = null
@@ -254,15 +302,48 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         MediaBundle(queue, playback, lyrics, colors)
     }
 
+    private val downloadsCombined = combine(
+        localStorage.downloadedTracks,
+        OfflineDownloadManager.progress,
+    ) { downloaded, progress ->
+        DownloadsUiState(tracks = downloaded, progressById = progress)
+    }
+
+    private val settingsCombined = combine(
+        localStorage.appSettings,
+        storageStatsState,
+        PlaybackRuntimeState.audioSessionId,
+        PlaybackRuntimeState.equalizer,
+    ) { settings, storage, sessionId, eq ->
+        SettingsUiState(
+            settings = settings,
+            storage = storage,
+            audioSessionId = sessionId,
+            equalizer = eq,
+        )
+    }
+
+    private val extrasGroup = combine(
+        downloadsCombined,
+        settingsCombined,
+        PlaybackRuntimeState.sleepTimer,
+    ) { downloads, settings, sleepTimer ->
+        ExtrasBundle(downloads, settings, sleepTimer)
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         contentGroup,
         mediaGroup,
-    ) { content, media ->
+        extrasGroup,
+    ) { content, media, extras ->
         MainUiState(
             navigation = content.nav,
             home = content.home,
             search = content.search,
             library = content.library,
+            downloads = extras.downloads,
+            settings = extras.settings,
+            sleepTimer = extras.sleepTimer,
             queue = media.queue,
             playback = media.playback,
             lyrics = media.lyrics,
@@ -276,9 +357,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     init {
+        OfflineDownloadManager.initialize(application)
         observeCurrentTrackChanges()
         observeQualifiedPlayCounts()
+        observeSleepTimerCompletion()
+        refreshStorageStats()
         generateDynamicHomeFeed(isRefresh = false)
+    }
+
+    private fun observeSleepTimerCompletion() {
+        viewModelScope.launch {
+            var lastEvent = PlaybackRuntimeState.sleepTimerPausedEvent.value
+            PlaybackRuntimeState.sleepTimerPausedEvent.collect { ts ->
+                if (ts > 0L && ts != lastEvent) {
+                    lastEvent = ts
+                    toastState.value = "Playback paused by Sleep Timer"
+                }
+            }
+        }
     }
 
     private fun observeCurrentTrackChanges() {
@@ -620,6 +716,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 activeTab = tab,
                 detailStack = emptyList(),
+                isSettingsOpen = false,
             )
         }
     }
@@ -942,6 +1039,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         startIndex: Int = 0,
         sourceLabel: String = "Playing from Playlist",
         openPlayer: Boolean = false,
+        autoMixEnabled: Boolean = true,
     ) {
         if (tracks.isEmpty()) return
         radioFetchJob?.cancel()
@@ -950,7 +1048,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             tracks = tracks,
             startIndex = clamped,
             sourceLabel = sourceLabel,
-            autoMixEnabled = true,
+            autoMixEnabled = autoMixEnabled,
         )
         if (openPlayer) {
             setPlayerExpanded(true)
@@ -1260,13 +1358,189 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         toastState.value = null
     }
 
+    fun openSettings() {
+        navigationState.update { it.copy(isSettingsOpen = true, isPlayerExpanded = false, isDrawerExpanded = false) }
+        playerConnection.syncEqualizer()
+        refreshStorageStats()
+    }
+
+    fun closeSettings() {
+        navigationState.update { it.copy(isSettingsOpen = false) }
+    }
+
+    fun refreshStorageStats() {
+        viewModelScope.launch {
+            storageStatsState.update { it.copy(isCalculating = true) }
+            val app = getApplication<Application>()
+            val cacheBytes = AudioCacheManager.computeCacheSizeBytes(app)
+            val downloadBytes = OfflineDownloadManager.computeDownloadsSizeBytes(app)
+            storageStatsState.value = StorageStats(
+                streamCacheBytes = cacheBytes,
+                downloadsBytes = downloadBytes,
+                isCalculating = false,
+            )
+        }
+    }
+
+    fun setAudioQuality(quality: AudioQualityPref) {
+        viewModelScope.launch {
+            localStorage.setAudioQuality(quality)
+        }
+    }
+
+    fun setVolumeNormalizationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            localStorage.setVolumeNormalizationEnabled(enabled)
+        }
+    }
+
+    fun setStreamCacheLimitMb(limitMb: Int) {
+        viewModelScope.launch {
+            localStorage.setStreamCacheLimitMb(limitMb)
+            AudioCacheManager.updateLimitMb(getApplication(), limitMb)
+            refreshStorageStats()
+        }
+    }
+
+    fun clearStreamCache() {
+        viewModelScope.launch {
+            AudioCacheManager.clearCache(getApplication())
+            refreshStorageStats()
+            toastState.value = "Stream cache cleared"
+        }
+    }
+
+    fun setBluetoothAutoResumeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            localStorage.setBluetoothAutoResumeEnabled(enabled)
+        }
+    }
+
+    fun syncEqualizer() {
+        playerConnection.syncEqualizer()
+    }
+
+    fun updateEqualizerConfig(
+        enabled: Boolean,
+        bandLevelsMb: List<Int>,
+        bassBoostStrength: Int,
+    ) {
+        viewModelScope.launch {
+            localStorage.setEqualizerConfig(
+                enabled = enabled,
+                bandLevelsMb = bandLevelsMb,
+                bassBoostStrength = bassBoostStrength,
+            )
+        }
+    }
+
+    fun downloadTrack(track: FfiTrack) {
+        if (uiState.value.isTrackDownloaded(track.id)) {
+            toastState.value = "Already downloaded"
+            return
+        }
+        if (OfflineDownloadManager.isDownloading(track.id)) {
+            toastState.value = "Download already in progress"
+            return
+        }
+        toastState.value = "Downloading \"${track.title}\"…"
+        OfflineDownloadManager.enqueueDownload(getApplication(), track) { result ->
+            viewModelScope.launch {
+                refreshStorageStats()
+                result.onSuccess {
+                    toastState.value = "Downloaded \"${track.title}\""
+                }.onFailure { err ->
+                    toastState.value = "Download failed: ${YtmRepository.formatError(err)}"
+                }
+            }
+        }
+    }
+
+    fun downloadTracksBatch(tracks: List<FfiTrack>) {
+        val pending = tracks
+            .distinctBy { it.id }
+            .filterNot { uiState.value.isTrackDownloaded(it.id) || OfflineDownloadManager.isDownloading(it.id) }
+        if (pending.isEmpty()) {
+            toastState.value = "All songs are already downloaded"
+            return
+        }
+        toastState.value = if (pending.size == 1) {
+            "Downloading 1 song…"
+        } else {
+            "Downloading ${pending.size} songs…"
+        }
+        OfflineDownloadManager.enqueueBatch(getApplication(), pending) { succeeded, failed ->
+            viewModelScope.launch {
+                refreshStorageStats()
+                toastState.value = when {
+                    succeeded > 0 && failed == 0 ->
+                        if (succeeded == 1) "Downloaded 1 song" else "Downloaded $succeeded songs"
+
+                    succeeded > 0 && failed > 0 ->
+                        "Downloaded $succeeded songs ($failed failed)"
+
+                    failed > 0 -> "Download failed"
+                    else -> null
+                }
+            }
+        }
+    }
+
+    fun cancelDownload(videoId: String) {
+        OfflineDownloadManager.cancelDownload(getApplication(), videoId)
+        toastState.value = "Download canceled"
+    }
+
+    fun removeDownload(track: FfiTrack) {
+        viewModelScope.launch {
+            OfflineDownloadManager.removeDownload(getApplication(), track.id)
+            refreshStorageStats()
+            toastState.value = "Removed download for \"${track.title}\""
+        }
+    }
+
+    fun deleteAllDownloads() {
+        viewModelScope.launch {
+            OfflineDownloadManager.deleteAllDownloads(getApplication())
+            refreshStorageStats()
+            toastState.value = "All downloads deleted"
+        }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        val safe = minutes.coerceIn(1, 480)
+        playerConnection.setSleepTimerMinutes(safe)
+        toastState.value = "Sleep timer set for $safe min"
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        playerConnection.setSleepTimerEndOfTrack()
+        toastState.value = "Playback will pause after this song"
+    }
+
+    fun cancelSleepTimer() {
+        playerConnection.cancelSleepTimer()
+        toastState.value = "Sleep timer turned off"
+    }
+
     private fun loadLyricsFor(track: FfiTrack) {
         lyricsJob?.cancel()
         enrichmentJob?.cancel()
         lyricsState.value = LyricsUiState(trackId = track.id, isLoading = true)
         lyricsJob = viewModelScope.launch {
             try {
-                val result = YtmRepository.fetchLyrics(track)
+                // Offline-first lyrics check: instant synced lyrics in Airplane Mode or repeat plays
+                val cached = OfflineLyricsCache.load(getApplication(), track.id)
+                val result = if (cached != null && cached.sources.isNotEmpty()) {
+                    cached
+                } else {
+                    val fetched = YtmRepository.fetchLyrics(track)
+                    if (fetched.sources.isNotEmpty()) {
+                        OfflineLyricsCache.save(getApplication(), track.id, fetched)
+                    }
+                    fetched
+                }
+
                 val nextState = LyricsUiState(
                     trackId = track.id,
                     isLoading = false,
@@ -1312,6 +1586,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 context = getApplication(),
                 videoId = trackId,
                 source = source,
+                persistOffline = uiState.value.isTrackDownloaded(trackId),
             )
             lyricsState.update { current ->
                 if (current.trackId == trackId && current.activeSource?.providerKey == source.providerKey) {
@@ -1341,6 +1616,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val playback: PlaybackSnapshot,
         val lyrics: LyricsUiState,
         val colors: AlbumColors,
+    )
+
+    private data class ExtrasBundle(
+        val downloads: DownloadsUiState,
+        val settings: SettingsUiState,
+        val sleepTimer: SleepTimerState,
     )
 
     companion object {

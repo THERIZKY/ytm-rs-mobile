@@ -50,8 +50,11 @@ import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -111,6 +114,7 @@ import coil.compose.AsyncImage
 import com.ytm.mobile.R
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.playback.QueueState
+import com.ytm.mobile.playback.SleepTimerState
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
 import kotlinx.coroutines.launch
@@ -141,6 +145,9 @@ fun NowPlayingScreen(
     durationMs: Long,
     repeatOneEnabled: Boolean,
     isLiked: Boolean,
+    isDownloaded: Boolean,
+    downloadProgress: Float?,
+    sleepTimerState: SleepTimerState,
     hasLyrics: Boolean,
     isDrawerExpandedState: Boolean,
     drawerTab: Int,
@@ -154,6 +161,10 @@ fun NowPlayingScreen(
     onSelectLyricsProvider: (Int) -> Unit,
     onDismiss: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onCancelDownloadClick: () -> Unit,
+    onRemoveDownloadClick: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onOpenTrackMenu: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -396,10 +407,17 @@ fun NowPlayingScreen(
                     durationMs = durationMs,
                     repeatOneEnabled = repeatOneEnabled,
                     isLiked = isLiked,
+                    isDownloaded = isDownloaded,
+                    downloadProgress = downloadProgress,
+                    sleepTimerState = sleepTimerState,
                     hasLyrics = hasLyrics,
                     onDismiss = onDismiss,
                     onOpenLyrics = { onOpenDrawerTab(1) },
                     onToggleLike = onToggleLike,
+                    onDownloadClick = onDownloadClick,
+                    onCancelDownloadClick = onCancelDownloadClick,
+                    onRemoveDownloadClick = onRemoveDownloadClick,
+                    onOpenSleepTimer = onOpenSleepTimer,
                     onSaveToPlaylist = onSaveToPlaylist,
                     onOpenTrackMenu = onOpenTrackMenu,
                     onTogglePlayPause = onTogglePlayPause,
@@ -812,10 +830,17 @@ private fun PlayerMainContent(
     durationMs: Long,
     repeatOneEnabled: Boolean,
     isLiked: Boolean,
+    isDownloaded: Boolean,
+    downloadProgress: Float?,
+    sleepTimerState: SleepTimerState,
     hasLyrics: Boolean,
     onDismiss: () -> Unit,
     onOpenLyrics: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onCancelDownloadClick: () -> Unit,
+    onRemoveDownloadClick: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onOpenTrackMenu: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -936,6 +961,46 @@ private fun PlayerMainContent(
                     tint = YtmColors.White,
                     modifier = Modifier.size(22.dp),
                 )
+            }
+        }
+
+        // Live Sleep Timer countdown banner when active
+        if (sleepTimerState != SleepTimerState.Off) {
+            val timerLabel = when (sleepTimerState) {
+                is SleepTimerState.Countdown -> "Sleep timer • ${formatDurationMs(sleepTimerState.remainingMs)}"
+                SleepTimerState.EndOfTrack -> "Sleep timer • End of track"
+                SleepTimerState.Off -> ""
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    onClick = onOpenSleepTimer,
+                    shape = RoundedCornerShape(50),
+                    color = Color(0x36000000),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            tint = YtmColors.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = timerLabel,
+                            color = YtmColors.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
         }
 
@@ -1095,6 +1160,76 @@ private fun PlayerMainContent(
                 }
             }
 
+            // Download / Progress / Downloaded pill
+            Surface(
+                onClick = {
+                    when {
+                        downloadProgress != null -> onCancelDownloadClick()
+                        isDownloaded -> onRemoveDownloadClick()
+                        else -> onDownloadClick()
+                    }
+                },
+                shape = RoundedCornerShape(50),
+                color = if (isDownloaded) Color(0x33FFFFFF) else Color(0x1EFFFFFF),
+                modifier = Modifier.height(38.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when {
+                        downloadProgress != null -> {
+                            CircularProgressIndicator(
+                                progress = { downloadProgress.coerceIn(0.05f, 1f) },
+                                color = YtmColors.White,
+                                trackColor = Color(0x38FFFFFF),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Spacer(modifier = Modifier.width(7.dp))
+                            Text(
+                                text = "${(downloadProgress * 100).toInt()}%",
+                                color = YtmColors.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+
+                        isDownloaded -> {
+                            Icon(
+                                imageVector = Icons.Rounded.DownloadDone,
+                                contentDescription = null,
+                                tint = YtmColors.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(7.dp))
+                            Text(
+                                text = stringResource(R.string.downloaded),
+                                color = YtmColors.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = YtmColors.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(7.dp))
+                            Text(
+                                text = stringResource(R.string.download),
+                                color = YtmColors.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
             // Save to playlist pill
             Surface(
                 onClick = onSaveToPlaylist,
@@ -1115,6 +1250,39 @@ private fun PlayerMainContent(
                     Spacer(modifier = Modifier.width(7.dp))
                     Text(
                         text = stringResource(R.string.save),
+                        color = YtmColors.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // Sleep Timer pill
+            val timerActive = sleepTimerState != SleepTimerState.Off
+            val timerPillLabel = when (sleepTimerState) {
+                is SleepTimerState.Countdown -> formatDurationMs(sleepTimerState.remainingMs)
+                SleepTimerState.EndOfTrack -> stringResource(R.string.sleep_timer_end_of_track)
+                SleepTimerState.Off -> stringResource(R.string.sleep_timer)
+            }
+            Surface(
+                onClick = onOpenSleepTimer,
+                shape = RoundedCornerShape(50),
+                color = if (timerActive) Color(0x36FFFFFF) else Color(0x1EFFFFFF),
+                modifier = Modifier.height(38.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bedtime,
+                        contentDescription = null,
+                        tint = YtmColors.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = timerPillLabel,
                         color = YtmColors.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,

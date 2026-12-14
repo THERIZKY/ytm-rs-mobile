@@ -25,6 +25,8 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -68,11 +70,14 @@ fun CollectionDetailScreen(
     isLoading: Boolean = false,
     errorMessage: String? = null,
     isSaved: Boolean = false,
+    downloadedIds: Set<String> = emptySet(),
+    downloadProgressById: Map<String, Float> = emptyMap(),
     currentTrackId: String?,
     bottomContentPadding: Dp,
     onBack: () -> Unit,
     onRetry: (() -> Unit)? = null,
     onToggleSave: (() -> Unit)? = null,
+    onDownloadAll: (() -> Unit)? = null,
     onDeletePlaylist: (() -> Unit)? = null,
     onPlayTracks: (List<FfiTrack>, Int) -> Unit,
     onTrackMoreClick: (FfiTrack) -> Unit,
@@ -146,7 +151,49 @@ fun CollectionDetailScreen(
                                 tint = YtmColors.White,
                             )
                         }
-                        Spacer(modifier = Modifier.weight(1f))
+                        if (onDownloadAll != null && tracks.isNotEmpty()) {
+                        val allDownloaded = tracks.all { it.id in downloadedIds }
+                        val anyDownloading = tracks.any { it.id in downloadProgressById }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Surface(
+                            onClick = onDownloadAll,
+                            shape = CircleShape,
+                            color = if (allDownloaded) YtmColors.White else YtmColors.SurfaceChip,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                when {
+                                    anyDownloading -> {
+                                        CircularProgressIndicator(
+                                            color = YtmColors.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+
+                                    allDownloaded -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DownloadDone,
+                                            contentDescription = stringResource(R.string.downloaded),
+                                            tint = YtmColors.Black,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+
+                                    else -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = stringResource(R.string.download_all),
+                                            tint = YtmColors.White,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
                         if (onDeletePlaylist != null) {
                             IconButton(onClick = onDeletePlaylist) {
                                 Icon(
@@ -262,6 +309,48 @@ fun CollectionDetailScreen(
                                     tint = if (isSaved) YtmColors.Black else YtmColors.White,
                                     modifier = Modifier.size(20.dp),
                                 )
+                            }
+                        }
+                    }
+
+                    if (onDownloadAll != null && tracks.isNotEmpty()) {
+                        val allDownloaded = tracks.all { it.id in downloadedIds }
+                        val anyDownloading = tracks.any { it.id in downloadProgressById }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Surface(
+                            onClick = onDownloadAll,
+                            shape = CircleShape,
+                            color = if (allDownloaded) YtmColors.White else YtmColors.SurfaceChip,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                when {
+                                    anyDownloading -> {
+                                        CircularProgressIndicator(
+                                            color = YtmColors.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+
+                                    allDownloaded -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DownloadDone,
+                                            contentDescription = stringResource(R.string.downloaded),
+                                            tint = YtmColors.Black,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+
+                                    else -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = stringResource(R.string.download_all),
+                                            tint = YtmColors.White,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -388,6 +477,8 @@ fun CollectionDetailScreen(
                         YtmTrackRow(
                             track = track,
                             isPlayingTrack = track.id == currentTrackId,
+                            isDownloaded = track.id in downloadedIds,
+                            downloadProgress = downloadProgressById[track.id],
                             onClick = { onPlayTracks(tracks, index) },
                             onMoreClick = { onTrackMoreClick(track) },
                         )

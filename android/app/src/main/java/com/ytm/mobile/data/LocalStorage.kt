@@ -3,7 +3,9 @@ package com.ytm.mobile.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.ytm.mobile.ffi.FfiTrack
@@ -37,6 +39,31 @@ data class SavedCollection(
     val savedAtMs: Long,
 )
 
+enum class AudioQualityPref {
+    LOW,
+    NORMAL,
+    HIGH,
+}
+
+data class AppSettings(
+    val audioQuality: AudioQualityPref = AudioQualityPref.NORMAL,
+    val volumeNormalizationEnabled: Boolean = false,
+    val streamCacheLimitMb: Int = 512,
+    val bluetoothAutoResumeEnabled: Boolean = false,
+    val equalizerEnabled: Boolean = false,
+    val equalizerBandLevelsMb: List<Int> = emptyList(),
+    val bassBoostStrength: Int = 0,
+)
+
+data class DownloadedTrack(
+    val track: FfiTrack,
+    val filePath: String,
+    val mimeType: String,
+    val fileSizeBytes: Long,
+    val durationMs: Long,
+    val downloadedAtMs: Long,
+)
+
 /**
  * Persistent local storage backed by Jetpack DataStore Preferences.
  * Stores search history, rich play history (`playCount`, `lastPlayedAtMs`), Liked Songs,
@@ -67,6 +94,25 @@ class LocalStorage(context: Context) {
 
     val savedCollections: Flow<List<SavedCollection>> = dataStore.data.map { prefs ->
         decodeSavedCollections(prefs[KEY_SAVED_COLLECTIONS])
+    }
+
+    val downloadedTracks: Flow<List<DownloadedTrack>> = dataStore.data.map { prefs ->
+        decodeDownloadedTracks(prefs[KEY_DOWNLOADED_TRACKS])
+    }
+
+    val appSettings: Flow<AppSettings> = dataStore.data.map { prefs ->
+        val quality = runCatching {
+            AudioQualityPref.valueOf(prefs[KEY_AUDIO_QUALITY] ?: AudioQualityPref.NORMAL.name)
+        }.getOrDefault(AudioQualityPref.NORMAL)
+        AppSettings(
+            audioQuality = quality,
+            volumeNormalizationEnabled = prefs[KEY_VOLUME_NORMALIZATION] ?: false,
+            streamCacheLimitMb = (prefs[KEY_STREAM_CACHE_LIMIT_MB] ?: 512).coerceIn(256, 2048),
+            bluetoothAutoResumeEnabled = prefs[KEY_BLUETOOTH_AUTO_RESUME] ?: false,
+            equalizerEnabled = prefs[KEY_EQ_ENABLED] ?: false,
+            equalizerBandLevelsMb = decodeIntList(prefs[KEY_EQ_BAND_LEVELS]),
+            bassBoostStrength = (prefs[KEY_BASS_BOOST_STRENGTH] ?: 0).coerceIn(0, 1000),
+        )
     }
 
     suspend fun addSearchQuery(rawQuery: String) {
@@ -225,6 +271,69 @@ class LocalStorage(context: Context) {
         return nowSaved
     }
 
+    suspend fun saveDownloadedTrack(entry: DownloadedTrack) {
+        dataStore.edit { prefs ->
+            val existing = decodeDownloadedTracks(prefs[KEY_DOWNLOADED_TRACKS])
+            val updated = buildList {
+                add(entry)
+                existing.forEach { item ->
+                    if (item.track.id != entry.track.id) add(item)
+                }
+            }
+            prefs[KEY_DOWNLOADED_TRACKS] = encodeDownloadedTracks(updated)
+        }
+    }
+
+    suspend fun removeDownloadedTrack(videoId: String) {
+        dataStore.edit { prefs ->
+            val updated = decodeDownloadedTracks(prefs[KEY_DOWNLOADED_TRACKS])
+                .filterNot { it.track.id == videoId }
+            prefs[KEY_DOWNLOADED_TRACKS] = encodeDownloadedTracks(updated)
+        }
+    }
+
+    suspend fun clearDownloadedTracks() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_DOWNLOADED_TRACKS)
+        }
+    }
+
+    suspend fun setAudioQuality(quality: AudioQualityPref) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AUDIO_QUALITY] = quality.name
+        }
+    }
+
+    suspend fun setVolumeNormalizationEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_VOLUME_NORMALIZATION] = enabled
+        }
+    }
+
+    suspend fun setStreamCacheLimitMb(limitMb: Int) {
+        dataStore.edit { prefs ->
+            prefs[KEY_STREAM_CACHE_LIMIT_MB] = limitMb.coerceIn(256, 2048)
+        }
+    }
+
+    suspend fun setBluetoothAutoResumeEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_BLUETOOTH_AUTO_RESUME] = enabled
+        }
+    }
+
+    suspend fun setEqualizerConfig(
+        enabled: Boolean,
+        bandLevelsMb: List<Int>,
+        bassBoostStrength: Int,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[KEY_EQ_ENABLED] = enabled
+            prefs[KEY_EQ_BAND_LEVELS] = encodeIntList(bandLevelsMb)
+            prefs[KEY_BASS_BOOST_STRENGTH] = bassBoostStrength.coerceIn(0, 1000)
+        }
+    }
+
     companion object {
         private val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history")
         private val KEY_PLAY_HISTORY = stringPreferencesKey("play_history_entries")
@@ -232,6 +341,14 @@ class LocalStorage(context: Context) {
         private val KEY_LIKED_TRACKS = stringPreferencesKey("liked_tracks")
         private val KEY_CUSTOM_PLAYLISTS = stringPreferencesKey("custom_playlists")
         private val KEY_SAVED_COLLECTIONS = stringPreferencesKey("saved_collections")
+        private val KEY_DOWNLOADED_TRACKS = stringPreferencesKey("downloaded_tracks")
+        private val KEY_AUDIO_QUALITY = stringPreferencesKey("settings_audio_quality")
+        private val KEY_VOLUME_NORMALIZATION = booleanPreferencesKey("settings_volume_normalization")
+        private val KEY_STREAM_CACHE_LIMIT_MB = intPreferencesKey("settings_stream_cache_limit_mb")
+        private val KEY_BLUETOOTH_AUTO_RESUME = booleanPreferencesKey("settings_bluetooth_auto_resume")
+        private val KEY_EQ_ENABLED = booleanPreferencesKey("settings_eq_enabled")
+        private val KEY_EQ_BAND_LEVELS = stringPreferencesKey("settings_eq_band_levels")
+        private val KEY_BASS_BOOST_STRENGTH = intPreferencesKey("settings_bass_boost_strength")
 
         private const val MAX_SEARCH_HISTORY = 20
         private const val MAX_RECENT_TRACKS = 24
@@ -442,6 +559,62 @@ class LocalStorage(context: Context) {
                                 subtitle = obj.optString("subtitle"),
                                 thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
                                 savedAtMs = obj.optLong("savedAtMs", 0L),
+                            ),
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        private fun encodeIntList(values: List<Int>): String {
+            val array = JSONArray()
+            values.forEach { array.put(it) }
+            return array.toString()
+        }
+
+        private fun decodeIntList(raw: String?): List<Int> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val array = JSONArray(raw)
+                List(array.length()) { idx -> array.optInt(idx, 0) }
+            }.getOrDefault(emptyList())
+        }
+
+        private fun encodeDownloadedTracks(entries: List<DownloadedTrack>): String {
+            val array = JSONArray()
+            entries.forEach { entry ->
+                array.put(
+                    JSONObject().apply {
+                        put("track", trackToJson(entry.track))
+                        put("filePath", entry.filePath)
+                        put("mimeType", entry.mimeType)
+                        put("fileSizeBytes", entry.fileSizeBytes)
+                        put("durationMs", entry.durationMs)
+                        put("downloadedAtMs", entry.downloadedAtMs)
+                    },
+                )
+            }
+            return array.toString()
+        }
+
+        private fun decodeDownloadedTracks(raw: String?): List<DownloadedTrack> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val array = JSONArray(raw)
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val track = trackFromJson(obj.optJSONObject("track")) ?: continue
+                        val filePath = obj.optString("filePath")
+                        if (filePath.isBlank()) continue
+                        add(
+                            DownloadedTrack(
+                                track = track,
+                                filePath = filePath,
+                                mimeType = obj.optString("mimeType", "audio/mp4"),
+                                fileSizeBytes = obj.optLong("fileSizeBytes", 0L).coerceAtLeast(0L),
+                                durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                                downloadedAtMs = obj.optLong("downloadedAtMs", 0L),
                             ),
                         )
                     }
