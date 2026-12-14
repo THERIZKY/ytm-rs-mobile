@@ -30,6 +30,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArraySet
@@ -43,6 +45,7 @@ import java.util.concurrent.atomic.AtomicReference
  * - Attaches the exact `User-Agent` returned by Rust's `getStreamUrl()` to every progressive/HLS HTTP request.
  * - Handles Next/Previous commands and automatic queue advancement even when the UI is in the background.
  * - Automatically falls back from progressive to HLS (itag 234) if googlevideo rejects a progressive stream.
+ * - Continues queues with Auto-Mix Radio when nearing the last 2 tracks of an album/playlist/radio queue.
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -55,6 +58,8 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
 
     private var resolveJob: Job? = null
+    private var radioTailJob: Job? = null
+    private var autoMixSeededKey: Pair<Long, String>? = null
     private var hlsFallbackAttemptedForTrackId: String? = null
 
     override fun onCreate() {
@@ -107,6 +112,15 @@ class PlaybackService : MediaSessionService() {
             .setSessionActivity(openAppIntent)
             .setCallback(sessionCallback)
             .build()
+
+        serviceScope.launch {
+            PlaybackQueueStore.state
+                .map { it.hasNext to it.hasPrevious }
+                .distinctUntilChanged()
+                .collect {
+                    forwardingPlayer.notifyQueueCommandsChanged()
+                }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -121,6 +135,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         resolveJob?.cancel()
+        radioTailJob?.cancel()
         serviceScope.cancel()
         mediaSession?.run {
             exoPlayer.removeListener(playerListener)
@@ -224,6 +239,7 @@ class PlaybackService : MediaSessionService() {
             hlsFallbackAttemptedForTrackId = null
         }
         forwardingPlayer.notifyQueueCommandsChanged()
+        maybeExtendQueueWithRadio(index)
 
         resolveJob?.cancel()
         resolveJob = serviceScope.launch {
@@ -243,6 +259,31 @@ class PlaybackService : MediaSessionService() {
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to resolve stream for ${track.id}", e)
                 PlaybackQueueStore.setError(YtmRepository.formatError(e))
+            }
+        }
+    }
+
+    private fun maybeExtendQueueWithRadio(currentIndex: Int) {
+        val state = PlaybackQueueStore.state.value
+        if (!state.autoMixEnabled || state.tracks.size <= 1) return
+        if (state.tracks.lastIndex - currentIndex > 2) return
+        val lastTrack = state.tracks.lastOrNull() ?: return
+        val seedKey = state.queueGeneration to lastTrack.id
+        if (autoMixSeededKey == seedKey) return
+
+        autoMixSeededKey = seedKey
+        radioTailJob?.cancel()
+        val targetGeneration = state.queueGeneration
+        radioTailJob = serviceScope.launch {
+            try {
+                PlaybackQueueStore.setLoadingRadio(targetGeneration, true)
+                val nextTracks = YtmRepository.fetchRadioQueue(lastTrack.id)
+                PlaybackQueueStore.appendTracks(targetGeneration, nextTracks)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Optional radio continuation failed for ${lastTrack.id}", e)
+                PlaybackQueueStore.setLoadingRadio(targetGeneration, false)
             }
         }
     }
@@ -301,6 +342,9 @@ class PlaybackService : MediaSessionService() {
             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> hasPrevious()
             else -> super.isCommandAvailable(command)
         }
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun hasNext(): Boolean = hasNext.invoke()
 
         override fun hasNextMediaItem(): Boolean = hasNext()
 

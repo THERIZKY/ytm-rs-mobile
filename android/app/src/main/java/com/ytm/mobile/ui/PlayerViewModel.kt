@@ -3,7 +3,9 @@ package com.ytm.mobile.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ytm.mobile.data.LocalPlaylist
 import com.ytm.mobile.data.LocalStorage
+import com.ytm.mobile.data.SavedCollection
 import com.ytm.mobile.data.YtmRepository
 import com.ytm.mobile.ffi.FfiArtistDetails
 import com.ytm.mobile.ffi.FfiCollectionDetails
@@ -48,18 +50,21 @@ enum class NowPlayingOverlay {
 }
 
 enum class SearchCategoryFilter {
-    ARTISTS,
     SONGS,
+    VIDEOS,
     ALBUMS,
+    ARTISTS,
     PLAYLISTS,
 }
 
 sealed interface DetailPage {
     data class LocalMix(
+        val id: String,
         val title: String,
         val subtitle: String,
         val coverUrl: String?,
         val tracks: List<FfiTrack>,
+        val isCustomPlaylist: Boolean = false,
     ) : DetailPage
 
     data class Artist(
@@ -105,6 +110,7 @@ data class SearchUiState(
             val r = results ?: return true
             return r.topResult == null &&
                 r.songs.isEmpty() &&
+                r.videos.isEmpty() &&
                 r.artists.isEmpty() &&
                 r.albums.isEmpty() &&
                 r.playlists.isEmpty()
@@ -116,6 +122,8 @@ data class LibraryUiState(
     val isGridView: Boolean = false,
     val recentTracks: List<FfiTrack> = emptyList(),
     val likedTracks: List<FfiTrack> = emptyList(),
+    val customPlaylists: List<LocalPlaylist> = emptyList(),
+    val savedCollections: List<SavedCollection> = emptyList(),
 )
 
 data class LyricsUiState(
@@ -147,6 +155,7 @@ data class MainUiState(
     val playback: PlaybackSnapshot = PlaybackSnapshot(),
     val lyrics: LyricsUiState = LyricsUiState(),
     val albumColors: AlbumColors = AlbumColors.Default,
+    val toastMessage: String? = null,
 ) {
     val currentTrack: FfiTrack?
         get() = queue.currentTrack
@@ -154,11 +163,18 @@ data class MainUiState(
     val streamKind: FfiStreamKind?
         get() = queue.currentStream?.kind
 
+    fun isTrackLiked(videoId: String?): Boolean {
+        if (videoId.isNullOrBlank()) return false
+        return library.likedTracks.any { it.id == videoId }
+    }
+
     val isCurrentTrackLiked: Boolean
-        get() {
-            val id = currentTrack?.id ?: return false
-            return library.likedTracks.any { it.id == id }
-        }
+        get() = isTrackLiked(currentTrack?.id)
+
+    fun isCollectionSaved(browseId: String?): Boolean {
+        if (browseId.isNullOrBlank()) return false
+        return library.savedCollections.any { it.browseId == browseId }
+    }
 }
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
@@ -171,12 +187,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val libraryFilterState = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val lyricsState = MutableStateFlow(LyricsUiState())
     private val albumColorsState = MutableStateFlow(AlbumColors.Default)
+    private val toastState = MutableStateFlow<String?>(null)
 
     private var homeLoadJob: Job? = null
     private var searchJob: Job? = null
     private var lyricsJob: Job? = null
     private var paletteJob: Job? = null
-    private var quickPlayJob: Job? = null
+    private var radioFetchJob: Job? = null
 
     private val searchCombined = combine(
         searchCoreState,
@@ -189,12 +206,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         libraryFilterState,
         localStorage.recentTracks,
         localStorage.likedTracks,
-    ) { (filter, isGrid), recent, liked ->
+        localStorage.customPlaylists,
+        localStorage.savedCollections,
+    ) { (filter, isGrid), recent, liked, playlists, saved ->
         LibraryUiState(
             selectedFilter = filter,
             isGridView = isGrid,
             recentTracks = recent,
             likedTracks = liked,
+            customPlaylists = playlists,
+            savedCollections = saved,
         )
     }
 
@@ -203,8 +224,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         homeState,
         searchCombined,
         libraryCombined,
-    ) { nav, home, search, library ->
-        ContentBundle(nav, home, search, library)
+        toastState,
+    ) { nav, home, search, library, toast ->
+        ContentBundle(nav, home, search, library, toast)
     }
 
     private val mediaGroup = combine(
@@ -229,6 +251,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             playback = media.playback,
             lyrics = media.lyrics,
             albumColors = media.colors,
+            toastMessage = content.toast,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -281,7 +304,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val recent = localStorage.recentTracks.first()
                 val tracks = if (recent.isNotEmpty()) {
-                    runCatching { YtmRepository.fetchRadio(recent.first().id, limit = 16) }
+                    runCatching { YtmRepository.fetchRadioQueue(recent.first().id) }
                         .getOrNull()
                         ?.takeIf { it.isNotEmpty() }
                         ?: YtmRepository.search(DEFAULT_HOME_QUERY)
@@ -372,12 +395,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun openLocalMix(title: String, subtitle: String, coverUrl: String?, tracks: List<FfiTrack>) {
+    fun openLocalMix(
+        id: String,
+        title: String,
+        subtitle: String,
+        coverUrl: String?,
+        tracks: List<FfiTrack>,
+        isCustomPlaylist: Boolean = false,
+    ) {
         val page = DetailPage.LocalMix(
+            id = id,
             title = title,
             subtitle = subtitle,
             coverUrl = coverUrl ?: tracks.firstOrNull()?.thumbnailUrl,
             tracks = tracks,
+            isCustomPlaylist = isCustomPlaylist,
         )
         navigationState.update { it.copy(detailStack = it.detailStack + page) }
     }
@@ -560,9 +592,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun selectSearchFilter(filter: SearchCategoryFilter) {
+    fun selectSearchFilter(filter: SearchCategoryFilter?) {
         searchCoreState.update { current ->
-            val next = if (current.selectedFilter == filter) null else filter
+            val next = if (filter == null || current.selectedFilter == filter) null else filter
             current.copy(selectedFilter = next)
         }
     }
@@ -650,10 +682,57 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun onSearchSongClicked(tracks: List<FfiTrack>, index: Int) {
-        if (index !in tracks.indices) return
+    /**
+     * Plays a single tapped track immediately by resetting any old queue and fetching a
+     * matching Auto-Mix Radio queue (`RDAMVM<video_id>`) on [Dispatchers.IO] in the background.
+     */
+    fun playSingleTrackWithRadio(track: FfiTrack, openPlayer: Boolean = false) {
         persistActiveSearchQuery()
-        playTracks(tracks, index, openPlayer = true)
+        radioFetchJob?.cancel()
+        val generation = playerConnection.playQueue(
+            tracks = listOf(track),
+            startIndex = 0,
+            sourceLabel = "Playing from Radio",
+            autoMixEnabled = true,
+        )
+        PlaybackQueueStore.setLoadingRadio(generation, true)
+        if (openPlayer) {
+            setNowPlayingOverlay(NowPlayingOverlay.PLAYER)
+        }
+
+        radioFetchJob = viewModelScope.launch {
+            try {
+                val radioTracks = YtmRepository.fetchRadioQueue(track.id)
+                PlaybackQueueStore.appendTracks(generation, radioTracks)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                PlaybackQueueStore.setLoadingRadio(generation, false)
+            }
+        }
+    }
+
+    /**
+     * Plays a whole Album, Playlist, Artist Top Songs, or Liked Songs list starting from [startIndex].
+     */
+    fun playCollection(
+        tracks: List<FfiTrack>,
+        startIndex: Int = 0,
+        sourceLabel: String = "Playing from Playlist",
+        openPlayer: Boolean = false,
+    ) {
+        if (tracks.isEmpty()) return
+        radioFetchJob?.cancel()
+        val clamped = startIndex.coerceIn(0, tracks.lastIndex)
+        playerConnection.playQueue(
+            tracks = tracks,
+            startIndex = clamped,
+            sourceLabel = sourceLabel,
+            autoMixEnabled = true,
+        )
+        if (openPlayer) {
+            setNowPlayingOverlay(NowPlayingOverlay.PLAYER)
+        }
     }
 
     fun onTopResultCardClicked(top: FfiTopResult) {
@@ -693,22 +772,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
             FfiTopResultKind.SONG -> {
                 val track = top.track ?: return
-                val rest = searchCoreState.value.results?.songs.orEmpty().filterNot { it.id == track.id }
-                playTracks(listOf(track) + rest, startIndex = 0, openPlayer = true)
+                playSingleTrackWithRadio(track, openPlayer = true)
             }
         }
     }
 
     fun onTopResultQuickPlay(top: FfiTopResult, shuffle: Boolean) {
         persistActiveSearchQuery()
-        quickPlayJob?.cancel()
+        radioFetchJob?.cancel()
 
         when (top.kind) {
             FfiTopResultKind.SONG -> {
                 val track = top.track ?: return
-                val rest = searchCoreState.value.results?.songs.orEmpty().filterNot { it.id == track.id }
-                val queue = if (shuffle) listOf(track) + rest.shuffled() else listOf(track) + rest
-                playTracks(queue, startIndex = 0, openPlayer = true)
+                playSingleTrackWithRadio(track, openPlayer = true)
             }
 
             FfiTopResultKind.ARTIST -> {
@@ -719,16 +795,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (immediate.isNotEmpty()) {
                     val queue = if (shuffle) immediate.shuffled() else immediate
-                    playTracks(queue, startIndex = 0, openPlayer = true)
+                    playCollection(queue, startIndex = 0, sourceLabel = "Playing from ${top.title}", openPlayer = true)
                     return
                 }
                 val id = top.browseId ?: return
-                quickPlayJob = viewModelScope.launch {
+                radioFetchJob = viewModelScope.launch {
                     runCatching { YtmRepository.fetchArtistDetails(id) }
                         .onSuccess { artist ->
                             val queue = if (shuffle) artist.topSongs.shuffled() else artist.topSongs
                             if (queue.isNotEmpty()) {
-                                playTracks(queue, startIndex = 0, openPlayer = true)
+                                playCollection(queue, startIndex = 0, sourceLabel = "Playing from ${artist.name}", openPlayer = true)
                             }
                         }
                         .onFailure { PlaybackQueueStore.setError(YtmRepository.formatError(it)) }
@@ -737,12 +813,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
             FfiTopResultKind.ALBUM, FfiTopResultKind.PLAYLIST -> {
                 val id = top.browseId ?: return
-                quickPlayJob = viewModelScope.launch {
+                val sourcePrefix = if (top.kind == FfiTopResultKind.ALBUM) "Playing from Album" else "Playing from Playlist"
+                radioFetchJob = viewModelScope.launch {
                     runCatching { YtmRepository.fetchCollection(id) }
                         .onSuccess { col ->
                             val queue = if (shuffle) col.tracks.shuffled() else col.tracks
                             if (queue.isNotEmpty()) {
-                                playTracks(queue, startIndex = 0, openPlayer = true)
+                                playCollection(queue, startIndex = 0, sourceLabel = sourcePrefix, openPlayer = true)
                             }
                         }
                         .onFailure { PlaybackQueueStore.setError(YtmRepository.formatError(it)) }
@@ -752,25 +829,118 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun playArtistRadio(seedTrack: FfiTrack) {
-        quickPlayJob?.cancel()
-        quickPlayJob = viewModelScope.launch {
-            runCatching { YtmRepository.fetchRadio(seedTrack.id, limit = 25) }
-                .onSuccess { radioTracks ->
-                    val queue = if (radioTracks.isNotEmpty()) radioTracks else listOf(seedTrack)
-                    playTracks(queue, startIndex = 0, openPlayer = true)
-                }
-                .onFailure {
-                    playTracks(listOf(seedTrack), startIndex = 0, openPlayer = true)
-                }
+        playSingleTrackWithRadio(seedTrack, openPlayer = true)
+    }
+
+    fun playNext(track: FfiTrack) {
+        if (PlaybackQueueStore.state.value.currentTrack == null) {
+            playSingleTrackWithRadio(track, openPlayer = false)
+            return
+        }
+        PlaybackQueueStore.insertNext(track)
+        toastState.value = "Playing \"${track.title}\" next"
+    }
+
+    fun addToQueue(track: FfiTrack) {
+        if (PlaybackQueueStore.state.value.currentTrack == null) {
+            playSingleTrackWithRadio(track, openPlayer = false)
+            return
+        }
+        PlaybackQueueStore.addToQueue(track)
+        toastState.value = "Added \"${track.title}\" to queue"
+    }
+
+    fun toggleLikeTrack(track: FfiTrack) {
+        viewModelScope.launch {
+            val liked = localStorage.toggleLikedTrack(track)
+            toastState.value = if (liked) "Added to Liked Songs" else "Removed from Liked Songs"
         }
     }
 
-    fun playTracks(tracks: List<FfiTrack>, startIndex: Int = 0, openPlayer: Boolean = false) {
-        if (tracks.isEmpty()) return
-        val clamped = startIndex.coerceIn(0, tracks.lastIndex)
-        playerConnection.playQueue(tracks, clamped)
-        if (openPlayer) {
-            setNowPlayingOverlay(NowPlayingOverlay.PLAYER)
+    fun toggleLikeCurrentTrack() {
+        val track = PlaybackQueueStore.state.value.currentTrack ?: return
+        toggleLikeTrack(track)
+    }
+
+    fun createLocalPlaylist(name: String, initialTrack: FfiTrack? = null) {
+        viewModelScope.launch {
+            val created = localStorage.createPlaylist(name, initialTrack)
+            toastState.value = if (initialTrack != null) {
+                "Added to \"${created.name}\""
+            } else {
+                "Created playlist \"${created.name}\""
+            }
+        }
+    }
+
+    fun deleteLocalPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            localStorage.deletePlaylist(playlistId)
+            navigationState.update { nav ->
+                nav.copy(detailStack = nav.detailStack.filterNot { it is DetailPage.LocalMix && it.id == playlistId })
+            }
+            toastState.value = "Playlist deleted"
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, playlistName: String, track: FfiTrack) {
+        viewModelScope.launch {
+            val added = localStorage.addTrackToPlaylist(playlistId, track)
+            toastState.value = if (added) {
+                "Saved to \"$playlistName\""
+            } else {
+                "Already in \"$playlistName\""
+            }
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        viewModelScope.launch {
+            localStorage.removeTrackFromPlaylist(playlistId, trackId)
+            toastState.value = "Removed from playlist"
+        }
+    }
+
+    fun toggleSaveCollection(
+        browseId: String,
+        isAlbum: Boolean,
+        title: String,
+        subtitle: String,
+        thumbnailUrl: String?,
+    ) {
+        viewModelScope.launch {
+            val saved = localStorage.toggleSavedCollection(
+                SavedCollection(
+                    browseId = browseId,
+                    isAlbum = isAlbum,
+                    title = title,
+                    subtitle = subtitle,
+                    thumbnailUrl = thumbnailUrl,
+                    savedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            toastState.value = if (saved) "Saved to Library" else "Removed from Library"
+        }
+    }
+
+    fun goToArtistForTrack(track: FfiTrack) {
+        val browseId = track.artistBrowseId
+        val artistName = track.artists.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: track.artistLine.split(",", "&", "•").firstOrNull()?.trim().orEmpty()
+        setNowPlayingOverlay(NowPlayingOverlay.CLOSED)
+        if (!browseId.isNullOrBlank()) {
+            openArtist(
+                browseId = browseId,
+                name = artistName.ifBlank { track.title },
+            )
+        } else if (artistName.isNotBlank()) {
+            navigationState.update {
+                it.copy(
+                    activeTab = AppTab.SEARCH,
+                    detailStack = emptyList(),
+                )
+            }
+            onHistoryItemClicked(artistName)
         }
     }
 
@@ -833,13 +1003,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         playerConnection.setHighFrequencyPolling(overlay == NowPlayingOverlay.LYRICS)
     }
 
-    fun toggleLikeCurrentTrack() {
-        val track = PlaybackQueueStore.state.value.currentTrack ?: return
-        viewModelScope.launch {
-            localStorage.toggleLikedTrack(track)
-        }
-    }
-
     fun selectLibraryFilter(filter: String) {
         libraryFilterState.update { (current, isGrid) ->
             (if (current == filter) null else filter) to isGrid
@@ -858,6 +1021,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissPlaybackError() {
         PlaybackQueueStore.clearError()
+    }
+
+    fun dismissToast() {
+        toastState.value = null
     }
 
     private fun loadLyricsFor(track: FfiTrack) {
@@ -896,6 +1063,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val home: HomeUiState,
         val search: SearchUiState,
         val library: LibraryUiState,
+        val toast: String?,
     )
 
     private data class MediaBundle(

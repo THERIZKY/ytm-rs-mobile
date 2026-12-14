@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,11 +51,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytm.mobile.R
+import com.ytm.mobile.data.SavedCollection
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.YtmColors
 
 private val LibraryFilterChips = listOf(
-    "Downloads",
     "Playlists",
     "Songs",
     "Albums",
@@ -73,90 +74,140 @@ private data class LibraryItemModel(
 )
 
 /**
- * Pixel-accurate YouTube Music Library screen matching RefrensiDesign/COLECTION.jpg.
+ * Pixel-accurate YouTube Music Library screen matching RefrensiDesign/COLECTION.jpg:
+ * - Pinned Liked Songs always at top
+ * - Persistent user-created custom playlists
+ * - Saved remote Albums & Playlists from YouTube Music
+ * - Recently Played & Artists extracted from local playback/likes
+ * - Floating white `+ New` pill FAB to create local playlists cleanly.
  */
 @Composable
 fun LibraryScreen(
     libraryState: LibraryUiState,
     quickPicks: List<FfiTrack>,
+    currentTrackId: String?,
     bottomContentPadding: Dp,
     fabBottomPadding: Dp,
     onSelectFilter: (String) -> Unit,
     onToggleGridView: () -> Unit,
     onOpenSearch: () -> Unit,
     onSearchQuery: (String) -> Unit,
-    onOpenMix: (title: String, subtitle: String, coverUrl: String?, tracks: List<FfiTrack>) -> Unit,
+    onOpenArtist: (browseId: String, name: String, thumbnailUrl: String?) -> Unit,
+    onOpenRemoteCollection: (SavedCollection) -> Unit,
+    onOpenMix: (id: String, title: String, subtitle: String, coverUrl: String?, tracks: List<FfiTrack>, isCustomPlaylist: Boolean) -> Unit,
+    onPlayCollection: (List<FfiTrack>, Int, String) -> Unit,
+    onTrackMoreClick: (FfiTrack) -> Unit,
+    onNewPlaylistClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val replayPool = remember(libraryState.recentTracks, quickPicks) {
         if (libraryState.recentTracks.isNotEmpty()) libraryState.recentTracks else quickPicks
     }
 
-    val libraryItems = remember(libraryState.likedTracks, libraryState.recentTracks, replayPool) {
+    val libraryItems = remember(
+        libraryState.likedTracks,
+        libraryState.customPlaylists,
+        libraryState.savedCollections,
+        libraryState.recentTracks,
+        replayPool,
+    ) {
         buildList {
+            val likedCount = libraryState.likedTracks.size
             add(
                 LibraryItemModel(
-                    id = "liked_music",
-                    title = "Liked Music",
-                    subtitle = "Auto playlist • ${libraryState.likedTracks.size} songs",
+                    id = "liked_songs",
+                    title = "Liked Songs",
+                    subtitle = if (likedCount == 1) "Auto playlist • 1 song" else "Auto playlist • $likedCount songs",
                     category = "Playlists",
                     isPinnedLiked = true,
                     onClick = {
                         onOpenMix(
-                            "Liked Music",
-                            "Auto playlist • ${libraryState.likedTracks.size} songs",
+                            "liked_songs",
+                            "Liked Songs",
+                            if (likedCount == 1) "Auto playlist • 1 song" else "Auto playlist • $likedCount songs",
                             libraryState.likedTracks.firstOrNull()?.thumbnailUrl,
                             libraryState.likedTracks,
-                        )
-                    },
-                ),
-            )
-            add(
-                LibraryItemModel(
-                    id = "recently_played",
-                    title = "Recently Played",
-                    subtitle = "Auto playlist • ${libraryState.recentTracks.size} songs",
-                    category = "Playlists",
-                    imageUrl = libraryState.recentTracks.firstOrNull()?.thumbnailUrl,
-                    onClick = {
-                        onOpenMix(
-                            "Recently Played",
-                            "Played on this device • ${libraryState.recentTracks.size} songs",
-                            libraryState.recentTracks.firstOrNull()?.thumbnailUrl,
-                            libraryState.recentTracks,
-                        )
-                    },
-                ),
-            )
-            add(
-                LibraryItemModel(
-                    id = "replay_mix",
-                    title = "Replay Mix",
-                    subtitle = "Auto mix • ${replayPool.size} songs",
-                    category = "Playlists",
-                    imageUrl = replayPool.firstOrNull()?.thumbnailUrl,
-                    onClick = {
-                        onOpenMix(
-                            "Replay Mix",
-                            "Made for you • ${replayPool.size} songs",
-                            replayPool.firstOrNull()?.thumbnailUrl,
-                            replayPool,
+                            false,
                         )
                     },
                 ),
             )
 
-            // Dynamically extract artists from recently played & liked songs (circular avatars like COLECTION.jpg)
-            val artistTracks = (libraryState.likedTracks + libraryState.recentTracks + quickPicks)
+            // User-created custom local playlists
+            libraryState.customPlaylists.forEach { playlist ->
+                val count = playlist.tracks.size
+                val sub = if (count == 1) "Playlist • 1 song" else "Playlist • $count songs"
+                add(
+                    LibraryItemModel(
+                        id = playlist.id,
+                        title = playlist.name,
+                        subtitle = sub,
+                        category = "Playlists",
+                        imageUrl = playlist.tracks.firstOrNull()?.thumbnailUrl,
+                        onClick = {
+                            onOpenMix(
+                                playlist.id,
+                                playlist.name,
+                                sub,
+                                playlist.tracks.firstOrNull()?.thumbnailUrl,
+                                playlist.tracks,
+                                true,
+                            )
+                        },
+                    ),
+                )
+            }
+
+            // Saved YouTube Music Albums & Playlists
+            libraryState.savedCollections.forEach { saved ->
+                add(
+                    LibraryItemModel(
+                        id = "saved_${saved.browseId}",
+                        title = saved.title,
+                        subtitle = saved.subtitle.ifBlank { if (saved.isAlbum) "Album" else "Playlist" },
+                        category = if (saved.isAlbum) "Albums" else "Playlists",
+                        imageUrl = saved.thumbnailUrl,
+                        onClick = { onOpenRemoteCollection(saved) },
+                    ),
+                )
+            }
+
+            // Recently Played auto-collection
+            if (libraryState.recentTracks.isNotEmpty()) {
+                val recentCount = libraryState.recentTracks.size
+                val sub = if (recentCount == 1) "Auto playlist • 1 song" else "Auto playlist • $recentCount songs"
+                add(
+                    LibraryItemModel(
+                        id = "recently_played",
+                        title = "Recently Played",
+                        subtitle = sub,
+                        category = "Playlists",
+                        imageUrl = libraryState.recentTracks.firstOrNull()?.thumbnailUrl,
+                        onClick = {
+                            onOpenMix(
+                                "recently_played",
+                                "Recently Played",
+                                "Played on this device • $recentCount songs",
+                                libraryState.recentTracks.firstOrNull()?.thumbnailUrl,
+                                libraryState.recentTracks,
+                                false,
+                            )
+                        },
+                    ),
+                )
+            }
+
+            // Dynamically extracted artists from liked & recent tracks (circular avatars)
+            val artistEntries = (libraryState.likedTracks + libraryState.recentTracks)
                 .mapNotNull { track ->
                     val artist = track.artists.firstOrNull()
-                        ?: track.artistLine.split(",", "•").firstOrNull()?.trim()
-                    if (artist.isNullOrBlank()) null else artist to track.thumbnailUrl
+                        ?: track.artistLine.split(",", "•", "&").firstOrNull()?.trim()
+                    if (artist.isNullOrBlank()) null else Triple(artist, track.artistBrowseId, track.thumbnailUrl)
                 }
                 .distinctBy { it.first.lowercase() }
-                .take(4)
+                .take(8)
 
-            artistTracks.forEach { (artist, thumb) ->
+            artistEntries.forEach { (artist, browseId, thumb) ->
                 add(
                     LibraryItemModel(
                         id = "artist_$artist",
@@ -165,43 +216,28 @@ fun LibraryScreen(
                         category = "Artists",
                         imageUrl = thumb,
                         isArtist = true,
-                        onClick = { onSearchQuery(artist) },
+                        onClick = {
+                            if (!browseId.isNullOrBlank()) {
+                                onOpenArtist(browseId, artist, thumb)
+                            } else {
+                                onSearchQuery(artist)
+                            }
+                        },
                     ),
                 )
             }
-
-            // Clean curated discovery shortcuts matching YouTube Music playlists
-            add(
-                LibraryItemModel(
-                    id = "curated_focus",
-                    title = "Focus & Instrumental",
-                    subtitle = "Curated mix • Tap to browse",
-                    category = "Playlists",
-                    imageUrl = quickPicks.getOrNull(1)?.thumbnailUrl,
-                    onClick = { onSearchQuery("lofi focus instrumental") },
-                ),
-            )
-            add(
-                LibraryItemModel(
-                    id = "curated_night",
-                    title = "Late Night Chill",
-                    subtitle = "Curated mix • Tap to browse",
-                    category = "Albums",
-                    imageUrl = quickPicks.getOrNull(2)?.thumbnailUrl,
-                    onClick = { onSearchQuery("late night chill music") },
-                ),
-            )
         }
     }
 
+    val isSongsFilter = libraryState.selectedFilter.equals("Songs", ignoreCase = true)
+
     val filteredItems = remember(libraryItems, libraryState.selectedFilter) {
         val filter = libraryState.selectedFilter
-        if (filter == null) {
+        if (filter == null || filter.equals("Songs", ignoreCase = true)) {
             libraryItems
         } else {
             libraryItems.filter { item ->
-                item.category.equals(filter, ignoreCase = true) ||
-                    (filter == "Songs" && (item.id == "liked_music" || item.id == "recently_played"))
+                item.category.equals(filter, ignoreCase = true)
             }
         }
     }
@@ -234,11 +270,14 @@ fun LibraryScreen(
                     )
                     IconButton(
                         onClick = {
+                            val recentCount = libraryState.recentTracks.size
                             onOpenMix(
+                                "recently_played",
                                 "Recently Played",
-                                "Played on this device • ${libraryState.recentTracks.size} songs",
+                                "Played on this device • $recentCount songs",
                                 libraryState.recentTracks.firstOrNull()?.thumbnailUrl,
                                 libraryState.recentTracks,
+                                false,
                             )
                         },
                     ) {
@@ -270,7 +309,7 @@ fun LibraryScreen(
                 }
             }
 
-            // Filter chips row
+            // Filter chips row: Playlists, Songs, Albums, Artists
             item(key = "library_chips") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -299,7 +338,7 @@ fun LibraryScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = stringResource(R.string.recent_activity),
+                            text = if (isSongsFilter) stringResource(R.string.liked_songs) else stringResource(R.string.recent_activity),
                             color = YtmColors.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
@@ -312,22 +351,70 @@ fun LibraryScreen(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(onClick = onToggleGridView) {
-                        Icon(
-                            imageVector = if (libraryState.isGridView) {
-                                Icons.AutoMirrored.Rounded.ViewList
-                            } else {
-                                Icons.Rounded.GridView
-                            },
-                            contentDescription = null,
-                            tint = YtmColors.White,
-                            modifier = Modifier.size(21.dp),
-                        )
+                    if (!isSongsFilter) {
+                        IconButton(onClick = onToggleGridView) {
+                            Icon(
+                                imageVector = if (libraryState.isGridView) {
+                                    Icons.AutoMirrored.Rounded.ViewList
+                                } else {
+                                    Icons.Rounded.GridView
+                                },
+                                contentDescription = null,
+                                tint = YtmColors.White,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            if (filteredItems.isEmpty()) {
+            if (isSongsFilter) {
+                val songPool = if (libraryState.likedTracks.isNotEmpty()) {
+                    libraryState.likedTracks
+                } else {
+                    libraryState.recentTracks
+                }
+                if (songPool.isEmpty()) {
+                    item(key = "empty_songs") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "No liked songs yet",
+                                color = YtmColors.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Tap Like on any song to save it here.",
+                                color = YtmColors.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                } else {
+                    val label = if (libraryState.likedTracks.isNotEmpty()) {
+                        "Playing from Liked Songs"
+                    } else {
+                        "Playing from Recently Played"
+                    }
+                    itemsIndexed(
+                        items = songPool,
+                        key = { idx, track -> "lib_song_${idx}_${track.id}" },
+                    ) { index, track ->
+                        YtmTrackRow(
+                            track = track,
+                            isPlayingTrack = track.id == currentTrackId,
+                            onClick = { onPlayCollection(songPool, index, label) },
+                            onMoreClick = { onTrackMoreClick(track) },
+                        )
+                    }
+                }
+            } else if (filteredItems.isEmpty()) {
                 item(key = "empty_filter") {
                     Column(
                         modifier = Modifier
@@ -336,14 +423,14 @@ fun LibraryScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "No ${libraryState.selectedFilter?.lowercase() ?: "items"} yet",
+                            text = "No ${libraryState.selectedFilter?.lowercase() ?: "items"} saved yet",
                             color = YtmColors.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Songs you play or like will appear here.",
+                            text = "Saved albums, playlists, and artists appear here.",
                             color = YtmColors.TextSecondary,
                             fontSize = 13.sp,
                         )
@@ -379,7 +466,7 @@ fun LibraryScreen(
 
         // Pure white "+ New" pill FAB floating cleanly above the Mini-Player (matching COLECTION.jpg)
         Surface(
-            onClick = onOpenSearch,
+            onClick = onNewPlaylistClick,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = fabBottomPadding)

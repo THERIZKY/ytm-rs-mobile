@@ -75,7 +75,9 @@ fun HomeScreen(
     bottomContentPadding: Dp,
     onSelectMood: (String) -> Unit,
     onOpenReplayMix: (List<FfiTrack>) -> Unit,
-    onPlayTracks: (List<FfiTrack>, Int) -> Unit,
+    onSingleTrackClick: (FfiTrack) -> Unit,
+    onPlayCollection: (List<FfiTrack>, Int, String) -> Unit,
+    onTrackMoreClick: (FfiTrack) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
     modifier: Modifier = Modifier,
@@ -102,6 +104,9 @@ fun HomeScreen(
     val replayMixTracks = remember(recentTracks, homeState.quickPicks) {
         if (recentTracks.size >= 4) recentTracks else speedDialPool
     }
+
+    val sectionTitle = homeState.selectedMood?.let { "$it Mix" }
+        ?: stringResource(R.string.quick_picks)
 
     Box(
         modifier = modifier
@@ -177,7 +182,7 @@ fun HomeScreen(
                 }
             }
 
-            // 3x3 Speed Dial Grid (Card 0 = Replay Mix with crisp white border)
+            // 3x3 Speed Dial Grid (Card 0 = Replay Mix with crisp white border; song tiles start Radio Auto-Mix)
             if (speedDialPool.isNotEmpty()) {
                 item(key = "speed_dial_grid") {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -185,7 +190,7 @@ fun HomeScreen(
                         tracks = speedDialPool,
                         replayMixTracks = replayMixTracks,
                         onOpenReplayMix = { onOpenReplayMix(replayMixTracks) },
-                        onTrackClick = { index -> onPlayTracks(speedDialPool, index) },
+                        onTrackClick = { track -> onSingleTrackClick(track) },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     // Subtle pagination dots matching MAINPAGE.jpg
@@ -228,8 +233,7 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = homeState.selectedMood?.let { "$it Mix" }
-                            ?: stringResource(R.string.quick_picks),
+                        text = sectionTitle,
                         color = YtmColors.White,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
@@ -237,7 +241,13 @@ fun HomeScreen(
                     )
                     if (homeState.quickPicks.isNotEmpty()) {
                         Surface(
-                            onClick = { onPlayTracks(homeState.quickPicks, 0) },
+                            onClick = {
+                                onPlayCollection(
+                                    homeState.quickPicks,
+                                    0,
+                                    "Playing from $sectionTitle",
+                                )
+                            },
                             shape = RoundedCornerShape(50),
                             color = Color.Transparent,
                             border = BorderStroke(1.dp, YtmColors.BorderSubtle),
@@ -292,7 +302,7 @@ fun HomeScreen(
                                 color = YtmColors.White,
                             ) {
                                 Text(
-                                    text = "Retry",
+                                    text = stringResource(R.string.retry),
                                     color = YtmColors.Black,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -307,11 +317,12 @@ fun HomeScreen(
                     itemsIndexed(
                         items = homeState.quickPicks,
                         key = { index, track -> "pick_${index}_${track.id}" },
-                    ) { index, track ->
+                    ) { _, track ->
                         YtmTrackRow(
                             track = track,
                             isPlayingTrack = track.id == currentTrackId,
-                            onClick = { onPlayTracks(homeState.quickPicks, index) },
+                            onClick = { onSingleTrackClick(track) },
+                            onMoreClick = { onTrackMoreClick(track) },
                         )
                     }
                 }
@@ -325,7 +336,7 @@ private fun SpeedDialGrid(
     tracks: List<FfiTrack>,
     replayMixTracks: List<FfiTrack>,
     onOpenReplayMix: () -> Unit,
-    onTrackClick: (Int) -> Unit,
+    onTrackClick: (FfiTrack) -> Unit,
 ) {
     // 3 rows x 3 columns = up to 9 cards. Slot 0 is always the highlighted Replay Mix card.
     val totalSlots = (tracks.size + 1).coerceAtMost(9)
@@ -360,7 +371,7 @@ private fun SpeedDialGrid(
                                 title = track.title,
                                 imageUrl = track.thumbnailUrl,
                                 isHighlightedMix = false,
-                                onClick = { onTrackClick(trackIndex) },
+                                onClick = { onTrackClick(track) },
                                 modifier = Modifier.weight(1f),
                             )
                         } else {

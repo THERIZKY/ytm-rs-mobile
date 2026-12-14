@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -53,8 +55,8 @@ import com.ytm.mobile.ui.theme.YtmColors
 
 /**
  * Full-bleed Album, Playlist, or Local Mix detail screen matching RefrensiDesign/MIX.jpg.
- * Supports loading/error states for remote YouTube Music albums & playlists fetched via
- * `get_playlist_or_album(browse_id)`.
+ * Supports saving remote Albums/Playlists to the persistent local Library and managing
+ * tracks via the per-song `⋮` bottom sheet.
  */
 @Composable
 fun CollectionDetailScreen(
@@ -65,11 +67,15 @@ fun CollectionDetailScreen(
     description: String? = null,
     isLoading: Boolean = false,
     errorMessage: String? = null,
+    isSaved: Boolean = false,
     currentTrackId: String?,
     bottomContentPadding: Dp,
     onBack: () -> Unit,
     onRetry: (() -> Unit)? = null,
+    onToggleSave: (() -> Unit)? = null,
+    onDeletePlaylist: (() -> Unit)? = null,
     onPlayTracks: (List<FfiTrack>, Int) -> Unit,
+    onTrackMoreClick: (FfiTrack) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -141,6 +147,15 @@ fun CollectionDetailScreen(
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
+                        if (onDeletePlaylist != null) {
+                            IconButton(onClick = onDeletePlaylist) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = stringResource(R.string.delete_playlist),
+                                    tint = YtmColors.White,
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = {
                                 if (tracks.isNotEmpty()) {
@@ -202,7 +217,7 @@ fun CollectionDetailScreen(
                 }
             }
 
-            // Action bar matching MIX.jpg: Shuffle + Save circular buttons on left + 56dp white Play All button on right
+            // Action bar matching MIX.jpg: Shuffle + Save-to-Library bookmark circular buttons on left + 56dp white Play All button on right
             item(key = "action_row") {
                 Row(
                     modifier = Modifier
@@ -229,19 +244,25 @@ fun CollectionDetailScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Surface(
-                        shape = CircleShape,
-                        color = YtmColors.SurfaceChip,
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.BookmarkBorder,
-                                contentDescription = stringResource(R.string.save),
-                                tint = YtmColors.White,
-                                modifier = Modifier.size(20.dp),
-                            )
+
+                    if (onToggleSave != null) {
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Surface(
+                            onClick = onToggleSave,
+                            shape = CircleShape,
+                            color = if (isSaved) YtmColors.White else YtmColors.SurfaceChip,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    contentDescription = stringResource(
+                                        if (isSaved) R.string.saved_in_library else R.string.save_to_library,
+                                    ),
+                                    tint = if (isSaved) YtmColors.Black else YtmColors.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
 
@@ -350,7 +371,7 @@ fun CollectionDetailScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Play or like songs to fill this collection.",
+                                text = "Play or save songs to fill this collection.",
                                 color = YtmColors.TextSecondary,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center,
@@ -368,6 +389,7 @@ fun CollectionDetailScreen(
                             track = track,
                             isPlayingTrack = track.id == currentTrackId,
                             onClick = { onPlayTracks(tracks, index) },
+                            onMoreClick = { onTrackMoreClick(track) },
                         )
                     }
                 }

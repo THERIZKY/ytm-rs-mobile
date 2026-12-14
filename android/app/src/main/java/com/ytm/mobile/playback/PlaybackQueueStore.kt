@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 
 object PlaybackCommands {
     const val ACTION_PLAY_INDEX = "com.ytm.mobile.action.PLAY_INDEX"
@@ -13,8 +14,12 @@ object PlaybackCommands {
 }
 
 data class QueueState(
+    val queueGeneration: Long = 0L,
     val tracks: List<FfiTrack> = emptyList(),
     val currentIndex: Int = -1,
+    val sourceLabel: String = "Playing from Radio",
+    val autoMixEnabled: Boolean = true,
+    val isLoadingRadio: Boolean = false,
     val currentStream: FfiStreamInfo? = null,
     val isResolving: Boolean = false,
     val errorMessage: String? = null,
@@ -31,22 +36,102 @@ data class QueueState(
 
 /**
  * In-process queue state shared between the UI and [PlaybackService].
- * Keeps track metadata and stream resolution state synchronized even when
- * next/previous or auto-advance happens from the lockscreen or Bluetooth controls.
+ * Keeps track metadata, queue generation, Up Next source label, and stream resolution state
+ * synchronized even when next/previous or auto-advance happens from the lockscreen or Bluetooth.
  */
 object PlaybackQueueStore {
+    private val generationCounter = AtomicLong(0L)
     private val _state = MutableStateFlow(QueueState())
     val state: StateFlow<QueueState> = _state.asStateFlow()
 
-    fun setQueue(tracks: List<FfiTrack>, startIndex: Int) {
+    fun setQueue(
+        tracks: List<FfiTrack>,
+        startIndex: Int,
+        sourceLabel: String = "Playing from Radio",
+        autoMixEnabled: Boolean = true,
+    ): Long {
+        val generation = generationCounter.incrementAndGet()
         val clamped = if (tracks.isEmpty()) -1 else startIndex.coerceIn(0, tracks.lastIndex)
         _state.value = QueueState(
+            queueGeneration = generation,
             tracks = tracks,
             currentIndex = clamped,
+            sourceLabel = sourceLabel,
+            autoMixEnabled = autoMixEnabled,
+            isLoadingRadio = false,
             currentStream = null,
             isResolving = clamped >= 0,
             errorMessage = null,
         )
+        return generation
+    }
+
+    fun setLoadingRadio(generation: Long, loading: Boolean) {
+        _state.update { current ->
+            if (current.queueGeneration != generation) current
+            else current.copy(isLoadingRadio = loading)
+        }
+    }
+
+    fun appendTracks(generation: Long, newTracks: List<FfiTrack>) {
+        _state.update { current ->
+            if (current.queueGeneration != generation) {
+                return@update current
+            }
+            if (newTracks.isEmpty()) {
+                return@update current.copy(isLoadingRadio = false)
+            }
+            val existingIds = current.tracks.mapTo(HashSet(current.tracks.size + newTracks.size)) { it.id }
+            val unique = newTracks.filter { it.id.isNotBlank() && existingIds.add(it.id) }
+            if (unique.isEmpty()) {
+                return@update current.copy(isLoadingRadio = false)
+            }
+            current.copy(
+                tracks = current.tracks + unique,
+                isLoadingRadio = false,
+            )
+        }
+    }
+
+    fun insertNext(track: FfiTrack) {
+        _state.update { current ->
+            if (current.tracks.isEmpty() || current.currentIndex !in current.tracks.indices) {
+                val generation = generationCounter.incrementAndGet()
+                return@update QueueState(
+                    queueGeneration = generation,
+                    tracks = listOf(track),
+                    currentIndex = 0,
+                    sourceLabel = "Playing from Radio",
+                    autoMixEnabled = true,
+                    isResolving = true,
+                )
+            }
+            val splitAt = current.currentIndex + 1
+            val playedAndCurrent = current.tracks.subList(0, splitAt)
+            val upcoming = current.tracks.subList(splitAt, current.tracks.size)
+                .filterNot { it.id == track.id }
+            current.copy(tracks = playedAndCurrent + track + upcoming)
+        }
+    }
+
+    fun addToQueue(track: FfiTrack) {
+        _state.update { current ->
+            if (current.tracks.isEmpty() || current.currentIndex !in current.tracks.indices) {
+                val generation = generationCounter.incrementAndGet()
+                return@update QueueState(
+                    queueGeneration = generation,
+                    tracks = listOf(track),
+                    currentIndex = 0,
+                    sourceLabel = "Playing from Radio",
+                    autoMixEnabled = true,
+                    isResolving = true,
+                )
+            }
+            if (current.tracks.lastOrNull()?.id == track.id) {
+                return@update current
+            }
+            current.copy(tracks = current.tracks + track)
+        }
     }
 
     fun selectIndex(index: Int): FfiTrack? {

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -202,6 +203,7 @@ fun YtmTrackRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     highlightBackground: Color = Color.Transparent,
+    onMoreClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val subtitle = buildString {
@@ -217,7 +219,7 @@ fun YtmTrackRow(
             .fillMaxWidth()
             .background(highlightBackground)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(start = 16.dp, end = if (onMoreClick != null && trailing == null) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         YtmArtworkBox(
@@ -272,6 +274,18 @@ fun YtmTrackRow(
 
         if (trailing != null) {
             trailing()
+        } else if (onMoreClick != null) {
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = stringResource(R.string.more_options),
+                    tint = YtmColors.TextSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         } else {
             Icon(
                 imageVector = Icons.Rounded.MoreVert,

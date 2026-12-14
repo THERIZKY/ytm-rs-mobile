@@ -27,8 +27,10 @@
     <string name="remove_history">Remove from history</string>
     <string name="voice_search">Voice search</string>
     <string name="song_search">Song search</string>
+    <string name="search_all">All</string>
     <string name="search_top_result">Top result</string>
     <string name="search_songs">Songs</string>
+    <string name="search_videos">Videos</string>
     <string name="search_artists">Artists</string>
     <string name="search_albums">Albums</string>
     <string name="search_playlists">Playlists</string>
@@ -41,12 +43,26 @@
     <string name="subscribers">Subscribers</string>
     <string name="retry">Retry</string>
 
-    <!-- Library -->
+    <!-- Library & Track Menu -->
     <string name="library_title">Library</string>
     <string name="recent_activity">Recent activity</string>
-    <string name="liked_music">Liked Music</string>
+    <string name="liked_songs">Liked Songs</string>
     <string name="recently_played">Recently Played</string>
     <string name="new_playlist">New</string>
+    <string name="new_playlist_title">New playlist</string>
+    <string name="playlist_name_hint">Playlist name</string>
+    <string name="create">Create</string>
+    <string name="cancel">Cancel</string>
+    <string name="play_next">Play next</string>
+    <string name="add_to_queue">Add to queue</string>
+    <string name="like_song">Like</string>
+    <string name="remove_from_liked">Remove from Liked Songs</string>
+    <string name="save_to_playlist">Save to playlist</string>
+    <string name="remove_from_playlist">Remove from playlist</string>
+    <string name="go_to_artist">Go to artist</string>
+    <string name="save_to_library">Save to Library</string>
+    <string name="saved_in_library">Saved in Library</string>
+    <string name="delete_playlist">Delete playlist</string>
 
     <!-- Now Playing, Queue & Karaoke Lyrics -->
     <string name="now_playing">Now Playing</string>
@@ -63,6 +79,7 @@
     <string name="lyrics_loading">Loading lyrics…</string>
     <string name="lyrics_unavailable">No lyrics available for this song</string>
     <string name="resolving_stream">Loading stream…</string>
+    <string name="loading_radio_mix">Loading Radio mix…</string>
     <string name="play">Play</string>
     <string name="pause">Pause</string>
     <string name="previous_track">Previous track</string>

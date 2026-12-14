@@ -34,7 +34,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ytm.mobile.R
+import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.YtmColors
 
 @Composable
@@ -52,11 +55,25 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var menuTrack by remember { mutableStateOf<FfiTrack?>(null) }
+    var menuPlaylistIdForRemoval by remember { mutableStateOf<String?>(null) }
+    var playlistPickerTrack by remember { mutableStateOf<FfiTrack?>(null) }
+    var pendingTrackForNewPlaylist by remember { mutableStateOf<FfiTrack?>(null) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+
     val playbackError = state.queue.errorMessage
     LaunchedEffect(playbackError) {
         if (playbackError != null) {
             snackbarHostState.showSnackbar(playbackError)
             viewModel.dismissPlaybackError()
+        }
+    }
+
+    val toastMessage = state.toastMessage
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            snackbarHostState.showSnackbar(toastMessage)
+            viewModel.dismissToast()
         }
     }
 
@@ -69,6 +86,11 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
     // Generous bottom clearance so list items never get hidden behind floating Mini-Player + Bottom Nav
     val contentBottomPadding = if (hasMiniPlayer) 168.dp else 96.dp
     val libraryFabBottomPadding = if (hasMiniPlayer) 164.dp else 88.dp
+
+    val openTrackMenu: (FfiTrack, String?) -> Unit = { track, removablePlaylistId ->
+        menuTrack = track
+        menuPlaylistIdForRemoval = removablePlaylistId
+    }
 
     Box(
         modifier = Modifier
@@ -87,15 +109,20 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onSelectMood = viewModel::selectMood,
                     onOpenReplayMix = { tracks ->
                         viewModel.openLocalMix(
+                            id = "replay_mix",
                             title = "Replay Mix",
                             subtitle = "Made for you • ${tracks.size} songs",
                             coverUrl = tracks.firstOrNull()?.thumbnailUrl,
                             tracks = tracks,
                         )
                     },
-                    onPlayTracks = { tracks, index ->
-                        viewModel.playTracks(tracks, index, openPlayer = false)
+                    onSingleTrackClick = { track ->
+                        viewModel.playSingleTrackWithRadio(track, openPlayer = false)
                     },
+                    onPlayCollection = { tracks, index, label ->
+                        viewModel.playCollection(tracks, index, label, openPlayer = false)
+                    },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
                     onRefresh = viewModel::refreshHomeFeed,
                     onOpenSearch = { viewModel.selectTab(AppTab.SEARCH) },
                 )
@@ -116,10 +143,10 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onHistoryPopulateClick = viewModel::onHistoryPopulateClicked,
                     onHistoryDeleteClick = viewModel::onHistoryDeleteClicked,
                     onClearHistory = viewModel::clearSearchHistory,
-                    onRecentTrackClick = { tracks, index ->
-                        viewModel.playTracks(tracks, index, openPlayer = true)
+                    onSingleTrackClick = { track ->
+                        viewModel.playSingleTrackWithRadio(track, openPlayer = true)
                     },
-                    onSongClick = viewModel::onSearchSongClicked,
+                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
                     onTopResultClick = viewModel::onTopResultCardClicked,
                     onTopResultQuickPlay = viewModel::onTopResultQuickPlay,
                     onArtistClick = { artist ->
@@ -155,6 +182,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 LibraryScreen(
                     libraryState = state.library,
                     quickPicks = state.home.quickPicks,
+                    currentTrackId = state.currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     fabBottomPadding = libraryFabBottomPadding,
                     onSelectFilter = viewModel::selectLibraryFilter,
@@ -164,29 +192,101 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                         viewModel.selectTab(AppTab.SEARCH)
                         viewModel.onHistoryItemClicked(query)
                     },
+                    onOpenArtist = { browseId, name, thumb ->
+                        viewModel.openArtist(browseId = browseId, name = name, thumbnailUrl = thumb)
+                    },
+                    onOpenRemoteCollection = { saved ->
+                        viewModel.openCollection(
+                            browseId = saved.browseId,
+                            isAlbumHint = saved.isAlbum,
+                            title = saved.title,
+                            subtitle = saved.subtitle,
+                            thumbnailUrl = saved.thumbnailUrl,
+                        )
+                    },
                     onOpenMix = viewModel::openLocalMix,
+                    onPlayCollection = { tracks, index, label ->
+                        viewModel.playCollection(tracks, index, label, openPlayer = false)
+                    },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
+                    onNewPlaylistClick = {
+                        pendingTrackForNewPlaylist = null
+                        showCreatePlaylistDialog = true
+                    },
                 )
             }
         }
 
-        // Stacked detail screens: Local Mix, Artist Profile, or Remote Album / Playlist
+        // Stacked detail screens: Local Mix / Playlist, Artist Profile, or Remote Album / Playlist
         when (activeDetail) {
             is DetailPage.LocalMix -> {
+                val liveTracks: List<FfiTrack>
+                val liveTitle: String
+                val liveSubtitle: String
+                val liveCoverUrl: String?
+                val removablePlaylistId: String?
+
+                when {
+                    activeDetail.id == "liked_songs" -> {
+                        liveTracks = state.library.likedTracks
+                        liveTitle = activeDetail.title
+                        liveSubtitle = if (liveTracks.size == 1) "Auto playlist • 1 song" else "Auto playlist • ${liveTracks.size} songs"
+                        liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
+                        removablePlaylistId = null
+                    }
+
+                    activeDetail.id == "recently_played" -> {
+                        liveTracks = state.library.recentTracks
+                        liveTitle = activeDetail.title
+                        liveSubtitle = if (liveTracks.size == 1) "Played on this device • 1 song" else "Played on this device • ${liveTracks.size} songs"
+                        liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
+                        removablePlaylistId = null
+                    }
+
+                    activeDetail.isCustomPlaylist -> {
+                        val livePlaylist = state.library.customPlaylists.firstOrNull { it.id == activeDetail.id }
+                        liveTracks = livePlaylist?.tracks ?: activeDetail.tracks
+                        liveTitle = livePlaylist?.name ?: activeDetail.title
+                        liveSubtitle = if (liveTracks.size == 1) "Playlist • 1 song" else "Playlist • ${liveTracks.size} songs"
+                        liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
+                        removablePlaylistId = activeDetail.id
+                    }
+
+                    else -> {
+                        liveTracks = activeDetail.tracks
+                        liveTitle = activeDetail.title
+                        liveSubtitle = activeDetail.subtitle
+                        liveCoverUrl = activeDetail.coverUrl
+                        removablePlaylistId = null
+                    }
+                }
+
                 CollectionDetailScreen(
-                    title = activeDetail.title,
-                    subtitle = activeDetail.subtitle,
-                    coverUrl = activeDetail.coverUrl,
-                    tracks = activeDetail.tracks,
+                    title = liveTitle,
+                    subtitle = liveSubtitle,
+                    coverUrl = liveCoverUrl,
+                    tracks = liveTracks,
                     currentTrackId = state.currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     onBack = viewModel::popDetail,
-                    onPlayTracks = { tracks, index ->
-                        viewModel.playTracks(tracks, index, openPlayer = false)
+                    onDeletePlaylist = if (activeDetail.isCustomPlaylist) {
+                        { viewModel.deleteLocalPlaylist(activeDetail.id) }
+                    } else {
+                        null
                     },
+                    onPlayTracks = { tracks, index ->
+                        val sourceLabel = when (activeDetail.id) {
+                            "liked_songs" -> "Playing from Liked Songs"
+                            else -> "Playing from $liveTitle"
+                        }
+                        viewModel.playCollection(tracks, index, sourceLabel = sourceLabel, openPlayer = false)
+                    },
+                    onTrackMoreClick = { track -> openTrackMenu(track, removablePlaylistId) },
                 )
             }
 
             is DetailPage.Artist -> {
+                val artistDisplayName = activeDetail.details?.name ?: activeDetail.previewName
                 ArtistDetailScreen(
                     page = activeDetail,
                     currentTrackId = state.currentTrack?.id,
@@ -194,8 +294,14 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onBack = viewModel::popDetail,
                     onRetry = viewModel::retryActiveDetail,
                     onPlayTracks = { tracks, index ->
-                        viewModel.playTracks(tracks, index, openPlayer = false)
+                        viewModel.playCollection(
+                            tracks = tracks,
+                            startIndex = index,
+                            sourceLabel = "Playing from $artistDisplayName",
+                            openPlayer = false,
+                        )
                     },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
                     onStartRadio = viewModel::playArtistRadio,
                     onAlbumClick = { album ->
                         viewModel.openCollection(
@@ -228,21 +334,43 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
 
             is DetailPage.Collection -> {
                 val details = activeDetail.details
+                val colTitle = details?.title ?: activeDetail.previewTitle
+                val colSubtitle = details?.subtitle ?: activeDetail.previewSubtitle.orEmpty()
+                val colThumb = details?.thumbnailUrl ?: activeDetail.previewThumbnailUrl
+                val colIsAlbum = details?.isAlbum ?: activeDetail.isAlbumHint
+                val isSaved = state.isCollectionSaved(activeDetail.browseId)
+
                 CollectionDetailScreen(
-                    title = details?.title ?: activeDetail.previewTitle,
-                    subtitle = details?.subtitle ?: activeDetail.previewSubtitle.orEmpty(),
-                    coverUrl = details?.thumbnailUrl ?: activeDetail.previewThumbnailUrl,
+                    title = colTitle,
+                    subtitle = colSubtitle,
+                    coverUrl = colThumb,
                     tracks = details?.tracks.orEmpty(),
                     description = details?.description,
                     isLoading = activeDetail.isLoading,
                     errorMessage = activeDetail.errorMessage,
+                    isSaved = isSaved,
                     currentTrackId = state.currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     onBack = viewModel::popDetail,
                     onRetry = viewModel::retryActiveDetail,
-                    onPlayTracks = { tracks, index ->
-                        viewModel.playTracks(tracks, index, openPlayer = false)
+                    onToggleSave = {
+                        viewModel.toggleSaveCollection(
+                            browseId = activeDetail.browseId,
+                            isAlbum = colIsAlbum,
+                            title = colTitle,
+                            subtitle = colSubtitle,
+                            thumbnailUrl = colThumb,
+                        )
                     },
+                    onPlayTracks = { tracks, index ->
+                        val sourceLabel = if (colIsAlbum) {
+                            "Playing from Album"
+                        } else {
+                            "Playing from Playlist"
+                        }
+                        viewModel.playCollection(tracks, index, sourceLabel = sourceLabel, openPlayer = false)
+                    },
+                    onTrackMoreClick = { track -> openTrackMenu(track, null) },
                 )
             }
 
@@ -307,6 +435,8 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onCloseQueue = viewModel::returnToPlayerFromSubOverlay,
                     onOpenLyrics = viewModel::openKaraokeLyrics,
                     onToggleLike = viewModel::toggleLikeCurrentTrack,
+                    onSaveToPlaylist = { playlistPickerTrack = currentTrack },
+                    onOpenTrackMenu = { openTrackMenu(currentTrack, null) },
                     onTogglePlayPause = viewModel::togglePlayPause,
                     onSeekTo = viewModel::seekTo,
                     onSkipPrevious = viewModel::skipToPrevious,
@@ -344,6 +474,61 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 )
             }
         }
+    }
+
+    // Track Action Bottom Sheet (`⋮` menu)
+    val selectedMenuTrack = menuTrack
+    if (selectedMenuTrack != null) {
+        val targetPlaylistId = menuPlaylistIdForRemoval
+        TrackActionBottomSheet(
+            track = selectedMenuTrack,
+            isLiked = state.isTrackLiked(selectedMenuTrack.id),
+            canRemoveFromPlaylist = targetPlaylistId != null,
+            onDismiss = {
+                menuTrack = null
+                menuPlaylistIdForRemoval = null
+            },
+            onPlayNext = { viewModel.playNext(selectedMenuTrack) },
+            onAddToQueue = { viewModel.addToQueue(selectedMenuTrack) },
+            onToggleLike = { viewModel.toggleLikeTrack(selectedMenuTrack) },
+            onSaveToPlaylist = { playlistPickerTrack = selectedMenuTrack },
+            onGoToArtist = { viewModel.goToArtistForTrack(selectedMenuTrack) },
+            onRemoveFromPlaylist = if (targetPlaylistId != null) {
+                { viewModel.removeTrackFromPlaylist(targetPlaylistId, selectedMenuTrack.id) }
+            } else {
+                null
+            },
+        )
+    }
+
+    // Save-to-Playlist Picker Bottom Sheet
+    val targetPickerTrack = playlistPickerTrack
+    if (targetPickerTrack != null) {
+        SaveToPlaylistBottomSheet(
+            track = targetPickerTrack,
+            playlists = state.library.customPlaylists,
+            onDismiss = { playlistPickerTrack = null },
+            onCreateNewPlaylistClick = {
+                pendingTrackForNewPlaylist = targetPickerTrack
+                showCreatePlaylistDialog = true
+            },
+            onSelectPlaylist = { playlist ->
+                viewModel.addTrackToPlaylist(playlist.id, playlist.name, targetPickerTrack)
+            },
+        )
+    }
+
+    // New Local Playlist Dialog
+    if (showCreatePlaylistDialog) {
+        CreatePlaylistDialog(
+            onDismiss = {
+                showCreatePlaylistDialog = false
+                pendingTrackForNewPlaylist = null
+            },
+            onCreate = { name ->
+                viewModel.createLocalPlaylist(name, initialTrack = pendingTrackForNewPlaylist)
+            },
+        )
     }
 }
 

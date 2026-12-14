@@ -12,6 +12,7 @@ import com.ytm.mobile.ffi.getLyrics
 import com.ytm.mobile.ffi.getLyricsDetailed
 import com.ytm.mobile.ffi.getPlaylistOrAlbum
 import com.ytm.mobile.ffi.getRadio
+import com.ytm.mobile.ffi.getRadioQueue
 import com.ytm.mobile.ffi.getStreamUrl
 import com.ytm.mobile.ffi.getStreamUrlWithOptions
 import com.ytm.mobile.ffi.searchAll
@@ -69,6 +70,11 @@ object YtmRepository {
     suspend fun fetchRadio(videoId: String, limit: Int = 20): List<FfiTrack> =
         withContext(Dispatchers.IO) {
             getRadio(videoId, limit.coerceAtLeast(1).toUInt())
+        }
+
+    suspend fun fetchRadioQueue(videoId: String): List<FfiTrack> =
+        withContext(Dispatchers.IO) {
+            getRadioQueue(videoId)
         }
 
     fun formatError(error: Throwable): String = when (error) {

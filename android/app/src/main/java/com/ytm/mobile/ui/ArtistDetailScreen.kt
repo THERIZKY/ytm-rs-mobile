@@ -77,6 +77,7 @@ fun ArtistDetailScreen(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onPlayTracks: (List<FfiTrack>, Int) -> Unit,
+    onTrackMoreClick: (FfiTrack) -> Unit,
     onStartRadio: (FfiTrack) -> Unit,
     onAlbumClick: (FfiAlbumItem) -> Unit,
     onPlaylistClick: (FfiPlaylistItem) -> Unit,
@@ -397,6 +398,7 @@ fun ArtistDetailScreen(
                                 track = track,
                                 isPlayingTrack = track.id == currentTrackId,
                                 onClick = { onPlayTracks(details.topSongs, index) },
+                                onMoreClick = { onTrackMoreClick(track) },
                             )
                         }
                     }

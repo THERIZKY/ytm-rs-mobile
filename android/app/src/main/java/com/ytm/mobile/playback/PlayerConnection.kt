@@ -91,13 +91,24 @@ class PlayerConnection(context: Context) {
         }
     }
 
-    fun playQueue(tracks: List<FfiTrack>, startIndex: Int) {
-        PlaybackQueueStore.setQueue(tracks, startIndex)
+    fun playQueue(
+        tracks: List<FfiTrack>,
+        startIndex: Int,
+        sourceLabel: String = "Playing from Radio",
+        autoMixEnabled: Boolean = true,
+    ): Long {
+        val generation = PlaybackQueueStore.setQueue(
+            tracks = tracks,
+            startIndex = startIndex,
+            sourceLabel = sourceLabel,
+            autoMixEnabled = autoMixEnabled,
+        )
         if (controller != null) {
             sendPlayIndex(startIndex)
         } else {
             pendingPlayIndex = startIndex
         }
+        return generation
     }
 
     fun playQueueIndex(index: Int) {

@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Headphones
@@ -113,6 +112,8 @@ fun NowPlayingScreen(
     onCloseQueue: () -> Unit,
     onOpenLyrics: () -> Unit,
     onToggleLike: () -> Unit,
+    onSaveToPlaylist: () -> Unit,
+    onOpenTrackMenu: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSkipPrevious: () -> Unit,
@@ -185,6 +186,8 @@ fun NowPlayingScreen(
                 onOpenQueue = onOpenQueue,
                 onOpenLyrics = onOpenLyrics,
                 onToggleLike = onToggleLike,
+                onSaveToPlaylist = onSaveToPlaylist,
+                onOpenTrackMenu = onOpenTrackMenu,
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
                 onSkipPrevious = onSkipPrevious,
@@ -212,6 +215,8 @@ private fun PlayerMainContent(
     onOpenQueue: () -> Unit,
     onOpenLyrics: () -> Unit,
     onToggleLike: () -> Unit,
+    onSaveToPlaylist: () -> Unit,
+    onOpenTrackMenu: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSkipPrevious: () -> Unit,
@@ -323,7 +328,7 @@ private fun PlayerMainContent(
                     modifier = Modifier.size(21.dp),
                 )
             }
-            IconButton(onClick = onOpenQueue) {
+            IconButton(onClick = onOpenTrackMenu) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = stringResource(R.string.more_options),
@@ -489,9 +494,9 @@ private fun PlayerMainContent(
                 }
             }
 
-            // Save pill
+            // Save to playlist pill
             Surface(
-                onClick = onToggleLike,
+                onClick = onSaveToPlaylist,
                 shape = RoundedCornerShape(50),
                 color = Color(0x1EFFFFFF),
                 modifier = Modifier.height(38.dp),
@@ -501,14 +506,14 @@ private fun PlayerMainContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = if (isLiked) Icons.Rounded.Check else Icons.Outlined.LibraryAdd,
+                        imageVector = Icons.Outlined.LibraryAdd,
                         contentDescription = null,
                         tint = YtmColors.White,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(7.dp))
                     Text(
-                        text = stringResource(if (isLiked) R.string.saved else R.string.save),
+                        text = stringResource(R.string.save),
                         color = YtmColors.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -824,6 +829,7 @@ private fun ExpandedQueueView(
                 }
 
                 // Queue controls row
+                val songCountLabel = if (queue.tracks.size == 1) "1 song" else "${queue.tracks.size} songs"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -832,12 +838,14 @@ private fun ExpandedQueueView(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Playing from queue",
+                            text = queue.sourceLabel,
                             color = Color(0x99FFFFFF),
                             fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${queue.tracks.size} songs",
+                            text = songCountLabel,
                             color = YtmColors.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -894,6 +902,29 @@ private fun ExpandedQueueView(
                                 )
                             },
                         )
+                    }
+
+                    if (queue.isLoadingRadio) {
+                        item(key = "loading_radio_footer") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = Color(0xAAFFFFFF),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = stringResource(R.string.loading_radio_mix),
+                                    color = Color(0x99FFFFFF),
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
                     }
                 }
             }

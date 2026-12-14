@@ -72,8 +72,9 @@ import com.ytm.mobile.ui.theme.YtmColors
 /**
  * Pixel-accurate YouTube Music Search screen matching RefrensiDesign/SEARCH.jpg and GROUPSEARCH.jpg:
  * - Idle state: Recent searches carousel + persistent DataStore Search History
- * - Results state: Category filter chips + Top Result Card (with Shuffle/Play & featured songs) +
- *   Songs list + horizontal Artists (circular), Albums (square), and Playlists (square) shelves.
+ * - Results state: Filter chips (All, Songs, Videos, Albums, Artists, Playlists) + Top Result Card +
+ *   categorized Songs, Videos, Artists, Albums, and Playlists shelves.
+ * - Tapping any individual song or video triggers Single Track Play + Radio Auto-Mix.
  */
 @Composable
 fun SearchScreen(
@@ -85,13 +86,13 @@ fun SearchScreen(
     onSubmitSearch: () -> Unit,
     onClearSearch: () -> Unit,
     onBackClick: () -> Unit,
-    onSelectFilter: (SearchCategoryFilter) -> Unit,
+    onSelectFilter: (SearchCategoryFilter?) -> Unit,
     onHistoryItemClick: (String) -> Unit,
     onHistoryPopulateClick: (String) -> Unit,
     onHistoryDeleteClick: (String) -> Unit,
     onClearHistory: () -> Unit,
-    onRecentTrackClick: (List<FfiTrack>, Int) -> Unit,
-    onSongClick: (List<FfiTrack>, Int) -> Unit,
+    onSingleTrackClick: (FfiTrack) -> Unit,
+    onTrackMoreClick: (FfiTrack) -> Unit,
     onTopResultClick: (FfiTopResult) -> Unit,
     onTopResultQuickPlay: (FfiTopResult, Boolean) -> Unit,
     onArtistClick: (FfiArtistItem) -> Unit,
@@ -287,9 +288,13 @@ fun SearchScreen(
                             keyboardController?.hide()
                             onTopResultQuickPlay(top, shuffle)
                         },
-                        onSongClick = { list, index ->
+                        onSingleTrackClick = { track ->
                             keyboardController?.hide()
-                            onSongClick(list, index)
+                            onSingleTrackClick(track)
+                        },
+                        onTrackMoreClick = { track ->
+                            keyboardController?.hide()
+                            onTrackMoreClick(track)
                         },
                         onArtistClick = {
                             keyboardController?.hide()
@@ -312,9 +317,9 @@ fun SearchScreen(
                         history = searchState.history,
                         currentTrackId = currentTrackId,
                         bottomContentPadding = bottomContentPadding,
-                        onRecentTrackClick = { tracks, index ->
+                        onRecentTrackClick = { track ->
                             keyboardController?.hide()
-                            onRecentTrackClick(tracks, index)
+                            onSingleTrackClick(track)
                         },
                         onHistoryItemClick = {
                             keyboardController?.hide()
@@ -336,10 +341,11 @@ private fun CategorizedSearchResultsContent(
     selectedFilter: SearchCategoryFilter?,
     currentTrackId: String?,
     bottomContentPadding: Dp,
-    onSelectFilter: (SearchCategoryFilter) -> Unit,
+    onSelectFilter: (SearchCategoryFilter?) -> Unit,
     onTopResultClick: (FfiTopResult) -> Unit,
     onTopResultQuickPlay: (FfiTopResult, Boolean) -> Unit,
-    onSongClick: (List<FfiTrack>, Int) -> Unit,
+    onSingleTrackClick: (FfiTrack) -> Unit,
+    onTrackMoreClick: (FfiTrack) -> Unit,
     onArtistClick: (FfiArtistItem) -> Unit,
     onAlbumClick: (FfiAlbumItem) -> Unit,
     onPlaylistClick: (FfiPlaylistItem) -> Unit,
@@ -348,20 +354,18 @@ private fun CategorizedSearchResultsContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomContentPadding),
     ) {
-        // Horizontal category chips matching RefrensiDesign/GROUPSEARCH.jpg
+        // Horizontal category filter chips: All, Songs, Videos, Albums, Artists, Playlists
         item(key = "category_chips") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (results.artists.isNotEmpty()) {
-                    item(key = "chip_artists") {
-                        YtmFilterChip(
-                            label = stringResource(R.string.search_artists),
-                            selected = selectedFilter == SearchCategoryFilter.ARTISTS,
-                            onClick = { onSelectFilter(SearchCategoryFilter.ARTISTS) },
-                        )
-                    }
+                item(key = "chip_all") {
+                    YtmFilterChip(
+                        label = stringResource(R.string.search_all),
+                        selected = selectedFilter == null,
+                        onClick = { onSelectFilter(null) },
+                    )
                 }
                 if (results.songs.isNotEmpty()) {
                     item(key = "chip_songs") {
@@ -372,12 +376,12 @@ private fun CategorizedSearchResultsContent(
                         )
                     }
                 }
-                if (results.playlists.isNotEmpty()) {
-                    item(key = "chip_playlists") {
+                if (results.videos.isNotEmpty()) {
+                    item(key = "chip_videos") {
                         YtmFilterChip(
-                            label = stringResource(R.string.search_playlists),
-                            selected = selectedFilter == SearchCategoryFilter.PLAYLISTS,
-                            onClick = { onSelectFilter(SearchCategoryFilter.PLAYLISTS) },
+                            label = stringResource(R.string.search_videos),
+                            selected = selectedFilter == SearchCategoryFilter.VIDEOS,
+                            onClick = { onSelectFilter(SearchCategoryFilter.VIDEOS) },
                         )
                     }
                 }
@@ -390,10 +394,28 @@ private fun CategorizedSearchResultsContent(
                         )
                     }
                 }
+                if (results.artists.isNotEmpty()) {
+                    item(key = "chip_artists") {
+                        YtmFilterChip(
+                            label = stringResource(R.string.search_artists),
+                            selected = selectedFilter == SearchCategoryFilter.ARTISTS,
+                            onClick = { onSelectFilter(SearchCategoryFilter.ARTISTS) },
+                        )
+                    }
+                }
+                if (results.playlists.isNotEmpty()) {
+                    item(key = "chip_playlists") {
+                        YtmFilterChip(
+                            label = stringResource(R.string.search_playlists),
+                            selected = selectedFilter == SearchCategoryFilter.PLAYLISTS,
+                            onClick = { onSelectFilter(SearchCategoryFilter.PLAYLISTS) },
+                        )
+                    }
+                }
             }
         }
 
-        // Focused single-category view when a filter chip is active
+        // Filtered single-category view or full "All" overview
         when (selectedFilter) {
             SearchCategoryFilter.ARTISTS -> {
                 items(
@@ -411,11 +433,26 @@ private fun CategorizedSearchResultsContent(
                 itemsIndexed(
                     items = results.songs,
                     key = { index, track -> "filter_song_${index}_${track.id}" },
-                ) { index, track ->
+                ) { _, track ->
                     YtmTrackRow(
                         track = track,
                         isPlayingTrack = track.id == currentTrackId,
-                        onClick = { onSongClick(results.songs, index) },
+                        onClick = { onSingleTrackClick(track) },
+                        onMoreClick = { onTrackMoreClick(track) },
+                    )
+                }
+            }
+
+            SearchCategoryFilter.VIDEOS -> {
+                itemsIndexed(
+                    items = results.videos,
+                    key = { index, video -> "filter_video_${index}_${video.id}" },
+                ) { _, video ->
+                    YtmTrackRow(
+                        track = video,
+                        isPlayingTrack = video.id == currentTrackId,
+                        onClick = { onSingleTrackClick(video) },
+                        onMoreClick = { onTrackMoreClick(video) },
                     )
                 }
             }
@@ -468,9 +505,8 @@ private fun CategorizedSearchResultsContent(
                                     onTopResultQuickPlay(top, false)
                                 }
                             },
-                            onFeaturedTrackClick = { index ->
-                                onSongClick(top.featuredTracks, index)
-                            },
+                            onFeaturedTrackClick = { track -> onSingleTrackClick(track) },
+                            onFeaturedTrackMoreClick = { track -> onTrackMoreClick(track) },
                         )
                     }
                 }
@@ -488,16 +524,39 @@ private fun CategorizedSearchResultsContent(
                     itemsIndexed(
                         items = visibleSongs,
                         key = { index, track -> "top_song_${index}_${track.id}" },
-                    ) { index, track ->
+                    ) { _, track ->
                         YtmTrackRow(
                             track = track,
                             isPlayingTrack = track.id == currentTrackId,
-                            onClick = { onSongClick(results.songs, index) },
+                            onClick = { onSingleTrackClick(track) },
+                            onMoreClick = { onTrackMoreClick(track) },
                         )
                     }
                 }
 
-                // 3. Artists horizontal LazyRow (circular photos)
+                // 3. Videos section
+                if (results.videos.isNotEmpty()) {
+                    item(key = "videos_header") {
+                        SearchSectionHeader(
+                            title = stringResource(R.string.search_videos),
+                            actionLabel = if (results.videos.size > 3) "More" else null,
+                            onActionClick = { onSelectFilter(SearchCategoryFilter.VIDEOS) },
+                        )
+                    }
+                    itemsIndexed(
+                        items = results.videos.take(3),
+                        key = { index, video -> "top_video_${index}_${video.id}" },
+                    ) { _, video ->
+                        YtmTrackRow(
+                            track = video,
+                            isPlayingTrack = video.id == currentTrackId,
+                            onClick = { onSingleTrackClick(video) },
+                            onMoreClick = { onTrackMoreClick(video) },
+                        )
+                    }
+                }
+
+                // 4. Artists horizontal LazyRow (circular photos)
                 if (results.artists.isNotEmpty()) {
                     item(key = "artists_header") {
                         SearchSectionHeader(
@@ -525,7 +584,7 @@ private fun CategorizedSearchResultsContent(
                     }
                 }
 
-                // 4. Albums horizontal LazyRow (square covers)
+                // 5. Albums horizontal LazyRow (square covers)
                 if (results.albums.isNotEmpty()) {
                     item(key = "albums_header") {
                         SearchSectionHeader(
@@ -555,7 +614,7 @@ private fun CategorizedSearchResultsContent(
                     }
                 }
 
-                // 5. Playlists horizontal LazyRow (square covers)
+                // 6. Playlists horizontal LazyRow (square covers)
                 if (results.playlists.isNotEmpty()) {
                     item(key = "playlists_header") {
                         SearchSectionHeader(
@@ -590,7 +649,7 @@ private fun CategorizedSearchResultsContent(
 
 /**
  * Top Result Card matching RefrensiDesign/GROUPSEARCH.jpg:
- * - Elevated #1B1B1B rounded card
+ * - Elevated #1A1A1A rounded card
  * - Clickable header (circular avatar for Artist, square art for Album/Playlist/Song) + `>`
  * - Two full-width pill action buttons (white primary Play/Shuffle + outlined Play/Radio)
  * - Up to 3 embedded featured tracks directly inside the card
@@ -602,7 +661,8 @@ private fun TopResultCard(
     onCardHeaderClick: () -> Unit,
     onPrimaryActionClick: () -> Unit,
     onSecondaryActionClick: () -> Unit,
-    onFeaturedTrackClick: (Int) -> Unit,
+    onFeaturedTrackClick: (FfiTrack) -> Unit,
+    onFeaturedTrackMoreClick: (FfiTrack) -> Unit,
 ) {
     val isArtist = top.kind == FfiTopResultKind.ARTIST
     val isSong = top.kind == FfiTopResultKind.SONG
@@ -736,12 +796,12 @@ private fun TopResultCard(
             // Embedded featured top songs inside the Top Result card (up to 3, matching GROUPSEARCH.jpg)
             if (top.featuredTracks.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                top.featuredTracks.take(3).forEachIndexed { index, track ->
+                top.featuredTracks.take(3).forEach { track ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onFeaturedTrackClick(index) }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                            .clickable { onFeaturedTrackClick(track) }
+                            .padding(start = 14.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         YtmArtworkBox(
@@ -762,14 +822,14 @@ private fun TopResultCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val sub = buildString {
-                                append("Song")
-                                val dur = formatDurationSecs(track.durationSecs)
-                                if (dur != null) {
+                                if (track.artistLine.isNotBlank()) {
+                                    append(track.artistLine)
+                                } else {
+                                    append(top.title)
+                                }
+                                formatDurationSecs(track.durationSecs)?.let { dur ->
                                     append(" • ")
                                     append(dur)
-                                } else if (track.artistLine.isNotBlank()) {
-                                    append(" • ")
-                                    append(track.artistLine)
                                 }
                             }
                             Text(
@@ -780,12 +840,17 @@ private fun TopResultCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.more_options),
-                            tint = YtmColors.TextSecondary,
-                            modifier = Modifier.size(19.dp),
-                        )
+                        IconButton(
+                            onClick = { onFeaturedTrackMoreClick(track) },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = stringResource(R.string.more_options),
+                                tint = YtmColors.TextSecondary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1021,7 +1086,7 @@ private fun IdleSearchHistoryContent(
     history: List<String>,
     currentTrackId: String?,
     bottomContentPadding: Dp,
-    onRecentTrackClick: (List<FfiTrack>, Int) -> Unit,
+    onRecentTrackClick: (FfiTrack) -> Unit,
     onHistoryItemClick: (String) -> Unit,
     onHistoryPopulateClick: (String) -> Unit,
     onHistoryDeleteClick: (String) -> Unit,
@@ -1087,11 +1152,11 @@ private fun IdleSearchHistoryContent(
                     itemsIndexed(
                         items = recentTracks.take(10),
                         key = { idx, track -> "recent_${idx}_${track.id}" },
-                    ) { index, track ->
+                    ) { _, track ->
                         Column(
                             modifier = Modifier
                                 .width(96.dp)
-                                .clickable { onRecentTrackClick(recentTracks, index) },
+                                .clickable { onRecentTrackClick(track) },
                         ) {
                             YtmArtworkBox(
                                 imageUrl = track.thumbnailUrl,

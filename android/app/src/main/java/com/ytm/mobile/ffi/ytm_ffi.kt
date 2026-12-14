@@ -743,6 +743,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_radio(
     ): Int
+    external fun uniffi_ytm_ffi_checksum_func_get_radio_queue(
+    ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_stream_url(
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_stream_url_with_options(
@@ -764,6 +766,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_playlist_or_album(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_radio(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_radio_queue(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_stream_url(
     ): Int
@@ -814,6 +818,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_radio(`ptr`: Long,`videoId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_method_ytmclient_get_radio_queue(`ptr`: Long,`videoId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_stream_url(`ptr`: Long,`videoId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_get_stream_url_with_options(`ptr`: Long,`videoId`: RustBuffer.ByValue,`preferHls`: Byte,uniffi_out_err: Pointer, 
@@ -833,6 +839,8 @@ internal object UniffiLib {
     external fun uniffi_ytm_ffi_fn_func_get_playlist_or_album(`browseId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_radio(`videoId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_func_get_radio_queue(`videoId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_stream_url(`videoId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -980,6 +988,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ytm_ffi_checksum_func_get_radio() and 0xFFFF) != 44393) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ytm_ffi_checksum_func_get_radio_queue() and 0xFFFF) != 53040) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ytm_ffi_checksum_func_get_stream_url() and 0xFFFF) != 8080) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1011,6 +1022,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_radio() and 0xFFFF) != 37996) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_radio_queue() and 0xFFFF) != 36860) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_stream_url() and 0xFFFF) != 63650) {
@@ -1498,6 +1512,8 @@ public interface YtmClientInterface {
     
     fun `getRadio`(`videoId`: kotlin.String, `limit`: kotlin.UInt): List<FfiTrack>
     
+    fun `getRadioQueue`(`videoId`: kotlin.String): List<FfiTrack>
+    
     fun `getStreamUrl`(`videoId`: kotlin.String): FfiStreamInfo
     
     fun `getStreamUrlWithOptions`(`videoId`: kotlin.String, `preferHls`: kotlin.Boolean): FfiStreamInfo
@@ -1705,6 +1721,21 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface
         
         FfiConverterString.lower(`videoId`),
         FfiConverterUInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `getRadioQueue`(`videoId`: kotlin.String): List<FfiTrack> {
+            return FfiConverterSequenceTypeFfiTrack.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_ytmclient_get_radio_queue(
+        it,
+        
+        FfiConverterString.lower(`videoId`),_status)
 }
     }
     )
@@ -2501,6 +2532,8 @@ data class FfiSearchResults (
     , 
     var `songs`: List<FfiTrack>
     , 
+    var `videos`: List<FfiTrack>
+    , 
     var `artists`: List<FfiArtistItem>
     , 
     var `albums`: List<FfiAlbumItem>
@@ -2524,6 +2557,7 @@ public object FfiConverterTypeFfiSearchResults: FfiConverterRustBuffer<FfiSearch
         return FfiSearchResults(
             FfiConverterOptionalTypeFfiTopResult.read(buf),
             FfiConverterSequenceTypeFfiTrack.read(buf),
+            FfiConverterSequenceTypeFfiTrack.read(buf),
             FfiConverterSequenceTypeFfiArtistItem.read(buf),
             FfiConverterSequenceTypeFfiAlbumItem.read(buf),
             FfiConverterSequenceTypeFfiPlaylistItem.read(buf),
@@ -2533,6 +2567,7 @@ public object FfiConverterTypeFfiSearchResults: FfiConverterRustBuffer<FfiSearch
     override fun allocationSize(value: FfiSearchResults) = (
             FfiConverterOptionalTypeFfiTopResult.allocationSize(value.`topResult`) +
             FfiConverterSequenceTypeFfiTrack.allocationSize(value.`songs`) +
+            FfiConverterSequenceTypeFfiTrack.allocationSize(value.`videos`) +
             FfiConverterSequenceTypeFfiArtistItem.allocationSize(value.`artists`) +
             FfiConverterSequenceTypeFfiAlbumItem.allocationSize(value.`albums`) +
             FfiConverterSequenceTypeFfiPlaylistItem.allocationSize(value.`playlists`)
@@ -2541,6 +2576,7 @@ public object FfiConverterTypeFfiSearchResults: FfiConverterRustBuffer<FfiSearch
     override fun write(value: FfiSearchResults, buf: ByteBuffer) {
             FfiConverterOptionalTypeFfiTopResult.write(value.`topResult`, buf)
             FfiConverterSequenceTypeFfiTrack.write(value.`songs`, buf)
+            FfiConverterSequenceTypeFfiTrack.write(value.`videos`, buf)
             FfiConverterSequenceTypeFfiArtistItem.write(value.`artists`, buf)
             FfiConverterSequenceTypeFfiAlbumItem.write(value.`albums`, buf)
             FfiConverterSequenceTypeFfiPlaylistItem.write(value.`playlists`, buf)
@@ -2724,6 +2760,11 @@ data class FfiTrack (
     , 
     var `artistLine`: kotlin.String
     , 
+    /**
+     * Browse ID (`UC...`) of the primary clickable artist, if known.
+     */
+    var `artistBrowseId`: kotlin.String?
+    , 
     var `album`: kotlin.String?
     , 
     var `durationSecs`: kotlin.UInt?
@@ -2755,6 +2796,7 @@ public object FfiConverterTypeFfiTrack: FfiConverterRustBuffer<FfiTrack> {
             FfiConverterSequenceString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
@@ -2766,6 +2808,7 @@ public object FfiConverterTypeFfiTrack: FfiConverterRustBuffer<FfiTrack> {
             FfiConverterString.allocationSize(value.`title`) +
             FfiConverterSequenceString.allocationSize(value.`artists`) +
             FfiConverterString.allocationSize(value.`artistLine`) +
+            FfiConverterOptionalString.allocationSize(value.`artistBrowseId`) +
             FfiConverterOptionalString.allocationSize(value.`album`) +
             FfiConverterOptionalUInt.allocationSize(value.`durationSecs`) +
             FfiConverterOptionalString.allocationSize(value.`thumbnailUrl`) +
@@ -2777,6 +2820,7 @@ public object FfiConverterTypeFfiTrack: FfiConverterRustBuffer<FfiTrack> {
             FfiConverterString.write(value.`title`, buf)
             FfiConverterSequenceString.write(value.`artists`, buf)
             FfiConverterString.write(value.`artistLine`, buf)
+            FfiConverterOptionalString.write(value.`artistBrowseId`, buf)
             FfiConverterOptionalString.write(value.`album`, buf)
             FfiConverterOptionalUInt.write(value.`durationSecs`, buf)
             FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
@@ -3662,6 +3706,22 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
         
         FfiConverterString.lower(`videoId`),
         FfiConverterUInt.lower(`limit`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Fetch YouTube Music Auto-Mix / Radio queue seeded from `video_id` (`RDAMVM<video_id>`),
+         * deduplicated and excluding the seed song itself.
+         */
+    @Throws(FfiException::class) fun `getRadioQueue`(`videoId`: kotlin.String): List<FfiTrack> {
+            return FfiConverterSequenceTypeFfiTrack.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_get_radio_queue(
+    
+        
+        FfiConverterString.lower(`videoId`),_status)
 }
     )
     }
