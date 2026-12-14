@@ -15,6 +15,12 @@ import java.util.UUID
 
 private val Context.ytmDataStore: DataStore<Preferences> by preferencesDataStore(name = "ytm_mobile_prefs")
 
+data class PlayHistoryEntry(
+    val track: FfiTrack,
+    val playCount: Int,
+    val lastPlayedAtMs: Long,
+)
+
 data class LocalPlaylist(
     val id: String,
     val name: String,
@@ -33,8 +39,8 @@ data class SavedCollection(
 
 /**
  * Persistent local storage backed by Jetpack DataStore Preferences.
- * Stores search history, recently played tracks, Liked Songs, user-created custom playlists,
- * and saved YouTube Music albums/playlists.
+ * Stores search history, rich play history (`playCount`, `lastPlayedAtMs`), Liked Songs,
+ * user-created custom playlists, and saved YouTube Music albums/playlists.
  */
 class LocalStorage(context: Context) {
     private val dataStore = context.applicationContext.ytmDataStore
@@ -43,8 +49,12 @@ class LocalStorage(context: Context) {
         decodeStringList(prefs[KEY_SEARCH_HISTORY])
     }
 
-    val recentTracks: Flow<List<FfiTrack>> = dataStore.data.map { prefs ->
-        decodeTrackList(prefs[KEY_RECENT_TRACKS])
+    val playHistory: Flow<List<PlayHistoryEntry>> = dataStore.data.map { prefs ->
+        decodeEffectivePlayHistory(prefs)
+    }
+
+    val recentTracks: Flow<List<FfiTrack>> = playHistory.map { entries ->
+        entries.take(MAX_RECENT_TRACKS).map { it.track }
     }
 
     val likedTracks: Flow<List<FfiTrack>> = dataStore.data.map { prefs ->
@@ -90,18 +100,39 @@ class LocalStorage(context: Context) {
         }
     }
 
-    suspend fun recordPlayedTrack(track: FfiTrack) {
+    /**
+     * Records a played track into persistent local play history.
+     * - When called immediately on track selection (`incrementPlayCount = false`), inserts new
+     *   tracks with `playCount = 1` or updates `lastPlayedAtMs` for existing tracks.
+     * - When called after >10 seconds of active playback (`incrementPlayCount = true`),
+     *   increments `playCount` for frequency-based Home personalization.
+     */
+    suspend fun recordPlayedTrack(track: FfiTrack, incrementPlayCount: Boolean = false) {
+        val now = System.currentTimeMillis()
         dataStore.edit { prefs ->
-            val existing = decodeTrackList(prefs[KEY_RECENT_TRACKS])
+            val existing = decodeEffectivePlayHistory(prefs)
+            val previous = existing.firstOrNull { it.track.id == track.id }
+            val nextCount = when {
+                previous == null -> 1
+                incrementPlayCount -> previous.playCount + 1
+                else -> previous.playCount.coerceAtLeast(1)
+            }
+            val updatedEntry = PlayHistoryEntry(
+                track = track,
+                playCount = nextCount,
+                lastPlayedAtMs = now,
+            )
             val updated = buildList {
-                add(track)
+                add(updatedEntry)
                 existing.forEach { item ->
-                    if (item.id != track.id) {
+                    if (item.track.id != track.id) {
                         add(item)
                     }
                 }
-            }.take(MAX_RECENT_TRACKS)
-            prefs[KEY_RECENT_TRACKS] = encodeTrackList(updated)
+            }.sortedByDescending { it.lastPlayedAtMs }.take(MAX_PLAY_HISTORY)
+
+            prefs[KEY_PLAY_HISTORY] = encodePlayHistory(updated)
+            prefs[KEY_RECENT_TRACKS] = encodeTrackList(updated.take(MAX_RECENT_TRACKS).map { it.track })
         }
     }
 
@@ -196,6 +227,7 @@ class LocalStorage(context: Context) {
 
     companion object {
         private val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history")
+        private val KEY_PLAY_HISTORY = stringPreferencesKey("play_history_entries")
         private val KEY_RECENT_TRACKS = stringPreferencesKey("recent_tracks")
         private val KEY_LIKED_TRACKS = stringPreferencesKey("liked_tracks")
         private val KEY_CUSTOM_PLAYLISTS = stringPreferencesKey("custom_playlists")
@@ -203,6 +235,7 @@ class LocalStorage(context: Context) {
 
         private const val MAX_SEARCH_HISTORY = 20
         private const val MAX_RECENT_TRACKS = 24
+        private const val MAX_PLAY_HISTORY = 80
 
         private fun encodeStringList(items: List<String>): String {
             val array = JSONArray()
@@ -231,6 +264,39 @@ class LocalStorage(context: Context) {
             put("explicit", track.explicit)
         }
 
+        private fun trackFromJson(obj: JSONObject?): FfiTrack? {
+            if (obj == null) return null
+            val id = obj.optString("id")
+            val title = obj.optString("title")
+            if (id.isBlank() || title.isBlank()) return null
+
+            val artistsJson = obj.optJSONArray("artists")
+            val artists = if (artistsJson != null) {
+                List(artistsJson.length()) { idx -> artistsJson.optString(idx) }
+                    .filter { it.isNotBlank() }
+            } else {
+                emptyList()
+            }
+
+            val durationSecs = if (obj.has("durationSecs") && !obj.isNull("durationSecs")) {
+                obj.optLong("durationSecs").takeIf { it >= 0L }?.toUInt()
+            } else {
+                null
+            }
+
+            return FfiTrack(
+                id = id,
+                title = title,
+                artists = artists,
+                artistLine = obj.optString("artistLine"),
+                artistBrowseId = obj.optString("artistBrowseId").takeIf { it.isNotBlank() },
+                album = obj.optString("album").takeIf { it.isNotBlank() },
+                durationSecs = durationSecs,
+                thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                explicit = obj.optBoolean("explicit", false),
+            )
+        }
+
         private fun trackArrayToJson(tracks: List<FfiTrack>): JSONArray = JSONArray().apply {
             tracks.forEach { put(trackToJson(it)) }
         }
@@ -242,38 +308,7 @@ class LocalStorage(context: Context) {
             if (array == null) return emptyList()
             return buildList {
                 for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    val id = obj.optString("id")
-                    val title = obj.optString("title")
-                    if (id.isBlank() || title.isBlank()) continue
-
-                    val artistsJson = obj.optJSONArray("artists")
-                    val artists = if (artistsJson != null) {
-                        List(artistsJson.length()) { idx -> artistsJson.optString(idx) }
-                            .filter { it.isNotBlank() }
-                    } else {
-                        emptyList()
-                    }
-
-                    val durationSecs = if (obj.has("durationSecs") && !obj.isNull("durationSecs")) {
-                        obj.optLong("durationSecs").takeIf { it >= 0L }?.toUInt()
-                    } else {
-                        null
-                    }
-
-                    add(
-                        FfiTrack(
-                            id = id,
-                            title = title,
-                            artists = artists,
-                            artistLine = obj.optString("artistLine"),
-                            artistBrowseId = obj.optString("artistBrowseId").takeIf { it.isNotBlank() },
-                            album = obj.optString("album").takeIf { it.isNotBlank() },
-                            durationSecs = durationSecs,
-                            thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
-                            explicit = obj.optBoolean("explicit", false),
-                        ),
-                    )
+                    trackFromJson(array.optJSONObject(i))?.let(::add)
                 }
             }
         }
@@ -283,6 +318,55 @@ class LocalStorage(context: Context) {
             return runCatching {
                 decodeTrackArray(JSONArray(raw))
             }.getOrDefault(emptyList())
+        }
+
+        private fun encodePlayHistory(entries: List<PlayHistoryEntry>): String {
+            val array = JSONArray()
+            entries.forEach { entry ->
+                array.put(
+                    JSONObject().apply {
+                        put("track", trackToJson(entry.track))
+                        put("playCount", entry.playCount)
+                        put("lastPlayedAtMs", entry.lastPlayedAtMs)
+                    },
+                )
+            }
+            return array.toString()
+        }
+
+        private fun decodePlayHistory(raw: String?): List<PlayHistoryEntry> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val array = JSONArray(raw)
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val track = trackFromJson(obj.optJSONObject("track")) ?: continue
+                        add(
+                            PlayHistoryEntry(
+                                track = track,
+                                playCount = obj.optInt("playCount", 1).coerceAtLeast(1),
+                                lastPlayedAtMs = obj.optLong("lastPlayedAtMs", 0L),
+                            ),
+                        )
+                    }
+                }.sortedByDescending { it.lastPlayedAtMs }
+            }.getOrDefault(emptyList())
+        }
+
+        private fun decodeEffectivePlayHistory(prefs: Preferences): List<PlayHistoryEntry> {
+            val rich = decodePlayHistory(prefs[KEY_PLAY_HISTORY])
+            if (rich.isNotEmpty()) return rich
+            val legacy = decodeTrackList(prefs[KEY_RECENT_TRACKS])
+            if (legacy.isEmpty()) return emptyList()
+            val now = System.currentTimeMillis()
+            return legacy.mapIndexed { idx, track ->
+                PlayHistoryEntry(
+                    track = track,
+                    playCount = 1,
+                    lastPlayedAtMs = (now - idx * 1_000L).coerceAtLeast(0L),
+                )
+            }
         }
 
         private fun encodePlaylists(playlists: List<LocalPlaylist>): String {

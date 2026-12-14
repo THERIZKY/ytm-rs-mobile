@@ -1,7 +1,8 @@
 package com.ytm.mobile.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -10,26 +11,37 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,10 +73,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,11 +92,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -88,17 +113,28 @@ import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.playback.QueueState
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+internal val PlayerSheetSpring = spring<Float>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
 
 /**
- * Full-screen Now Playing screen matching RefrensiDesign/PLAYER.jpg and QUEUE(WaitingList.jpg,
- * featuring dynamic Palette ambient gradients, slim seekbar, white transport controls, and
- * integrated Up Next queue sheet.
+ * Unified gesture-driven Full Now Playing screen + morphing Up Next / Lyrics HorizontalPager sheet
+ * matching YouTube Music Mobile:
+ * - Swipe DOWN on Full Now Playing -> collapses smoothly back into Mini-Player
+ * - Swipe UP from bottom handle/tab area -> expands Up Next / Lyrics sheet
+ * - Swipe DOWN on sheet header/handle or when inner list is scrolled to top -> collapses sheet
+ * - HorizontalPager (0 = UP NEXT, 1 = LYRICS) synced with sliding indicator TabRow
  */
 @Composable
 fun NowPlayingScreen(
     track: FfiTrack,
     queue: QueueState,
     albumColors: AlbumColors,
+    lyricsState: LyricsUiState,
     isPlaying: Boolean,
     isLoading: Boolean,
     positionMs: Long,
@@ -106,11 +142,17 @@ fun NowPlayingScreen(
     repeatOneEnabled: Boolean,
     isLiked: Boolean,
     hasLyrics: Boolean,
-    showQueueOverlay: Boolean,
+    isDrawerExpandedState: Boolean,
+    drawerTab: Int,
+    playerExpandProgress: Animatable<Float, AnimationVector1D>,
+    drawerExpandProgress: Animatable<Float, AnimationVector1D>,
+    onPlayerSettled: (Boolean) -> Unit,
+    onDrawerSettled: (Boolean) -> Unit,
+    onDrawerTabChanged: (Int) -> Unit,
+    onOpenDrawerTab: (Int) -> Unit,
+    onKaraokeVisibleChanged: (Boolean) -> Unit,
+    onSelectLyricsProvider: (Int) -> Unit,
     onDismiss: () -> Unit,
-    onOpenQueue: () -> Unit,
-    onCloseQueue: () -> Unit,
-    onOpenLyrics: () -> Unit,
     onToggleLike: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onOpenTrackMenu: () -> Unit,
@@ -122,13 +164,9 @@ fun NowPlayingScreen(
     onToggleRepeatOne: () -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
 ) {
-    BackHandler {
-        if (showQueueOverlay) {
-            onCloseQueue()
-        } else {
-            onDismiss()
-        }
-    }
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val latestDrawerExpanded by rememberUpdatedState(isDrawerExpandedState)
 
     val bgTop by animateColorAsState(
         targetValue = albumColors.backgroundTop,
@@ -145,56 +183,620 @@ fun NowPlayingScreen(
         animationSpec = tween(durationMillis = 550),
         label = "npBgBot",
     )
+    val sheetBg by animateColorAsState(
+        targetValue = albumColors.sheetSurface,
+        animationSpec = tween(durationMillis = 450),
+        label = "drawerSheetBg",
+    )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    0f to bgTop,
-                    0.52f to bgMiddle,
-                    1f to bgBottom,
-                ),
-            ),
+    val pagerState = rememberPagerState(
+        initialPage = drawerTab.coerceIn(0, 1),
+        pageCount = { 2 },
+    )
+
+    LaunchedEffect(drawerTab) {
+        val targetPage = drawerTab.coerceIn(0, 1)
+        if (pagerState.currentPage != targetPage) {
+            if (drawerExpandProgress.value > 0.25f) {
+                pagerState.animateScrollToPage(targetPage)
+            } else {
+                pagerState.scrollToPage(targetPage)
+            }
+        }
+    }
+
+    LaunchedEffect(pagerState.settledPage) {
+        onDrawerTabChanged(pagerState.settledPage)
+    }
+
+    val isKaraokeVisible by remember {
+        derivedStateOf {
+            playerExpandProgress.value > 0.5f &&
+                drawerExpandProgress.value > 0.5f &&
+                pagerState.currentPage == 1
+        }
+    }
+    LaunchedEffect(isKaraokeVisible) {
+        onKaraokeVisibleChanged(isKaraokeVisible)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onKaraokeVisibleChanged(false)
+        }
+    }
+
+    val canDragCollapsePlayer by remember {
+        derivedStateOf { drawerExpandProgress.value < 0.05f }
+    }
+    val showCompactTopBar by remember {
+        derivedStateOf { drawerExpandProgress.value > 0.15f }
+    }
+    val showPagerBody by remember {
+        derivedStateOf { drawerExpandProgress.value > 0.02f }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize(),
     ) {
-        if (showQueueOverlay) {
-            ExpandedQueueView(
-                track = track,
-                queue = queue,
-                albumColors = albumColors,
-                isPlaying = isPlaying,
-                isLoading = isLoading,
-                onBackToPlayer = onCloseQueue,
-                onOpenLyrics = onOpenLyrics,
-                onTogglePlayPause = onTogglePlayPause,
-                onShuffleQueue = onShuffleQueue,
-                onSelectQueueIndex = onSelectQueueIndex,
+        val screenHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+        val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+
+        val collapsedHandleHeightPx = with(density) { 78.dp.toPx() } + navBarBottomPx
+        val expandedDrawerTopPx = statusBarTopPx + with(density) { 64.dp.toPx() }
+        val collapsedDrawerTopPx = (screenHeightPx - collapsedHandleHeightPx)
+            .coerceAtLeast(expandedDrawerTopPx + 1f)
+        val drawerTravelPx = (collapsedDrawerTopPx - expandedDrawerTopPx).coerceAtLeast(1f)
+        val drawerExpandedHeightDp = with(density) {
+            (screenHeightPx - expandedDrawerTopPx).coerceAtLeast(1f).toDp()
+        }
+
+        suspend fun settlePlayerSuspend(velocityY: Float) {
+            val shouldStayExpanded = velocityY < -550f ||
+                (velocityY <= 550f && playerExpandProgress.value >= 0.80f)
+            val target = if (shouldStayExpanded) 1f else 0f
+            val normVelocity = (-velocityY / screenHeightPx).coerceIn(-6f, 6f)
+            onPlayerSettled(shouldStayExpanded)
+            playerExpandProgress.animateTo(
+                targetValue = target,
+                initialVelocity = normVelocity,
+                animationSpec = PlayerSheetSpring,
             )
-        } else {
-            PlayerMainContent(
-                track = track,
-                hasPrevious = queue.hasPrevious,
-                hasNext = queue.hasNext,
-                isPlaying = isPlaying,
-                isLoading = isLoading,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                repeatOneEnabled = repeatOneEnabled,
-                isLiked = isLiked,
-                hasLyrics = hasLyrics,
-                onDismiss = onDismiss,
-                onOpenQueue = onOpenQueue,
-                onOpenLyrics = onOpenLyrics,
-                onToggleLike = onToggleLike,
-                onSaveToPlaylist = onSaveToPlaylist,
-                onOpenTrackMenu = onOpenTrackMenu,
-                onTogglePlayPause = onTogglePlayPause,
-                onSeekTo = onSeekTo,
-                onSkipPrevious = onSkipPrevious,
-                onSkipNext = onSkipNext,
-                onShuffleQueue = onShuffleQueue,
-                onToggleRepeatOne = onToggleRepeatOne,
+        }
+
+        suspend fun settleDrawerSuspend(velocityY: Float) {
+            val wasExpanded = latestDrawerExpanded
+            val progress = drawerExpandProgress.value
+            val shouldExpand = if (wasExpanded) {
+                velocityY < -500f || (velocityY <= 550f && progress >= 0.78f)
+            } else {
+                velocityY < -500f || (velocityY <= 350f && progress >= 0.18f)
+            }
+            val target = if (shouldExpand) 1f else 0f
+            val normVelocity = (-velocityY / drawerTravelPx).coerceIn(-6f, 6f)
+            onDrawerSettled(shouldExpand)
+            drawerExpandProgress.animateTo(
+                targetValue = target,
+                initialVelocity = normVelocity,
+                animationSpec = PlayerSheetSpring,
             )
+        }
+
+        val playerCollapseDragState = rememberDraggableState { delta ->
+            val next = (playerExpandProgress.value - delta / screenHeightPx).coerceIn(0f, 1f)
+            coroutineScope.launch { playerExpandProgress.snapTo(next) }
+        }
+
+        val drawerVerticalDragState = rememberDraggableState { delta ->
+            val next = (drawerExpandProgress.value - delta / drawerTravelPx).coerceIn(0f, 1f)
+            coroutineScope.launch { drawerExpandProgress.snapTo(next) }
+        }
+
+        val drawerNestedScrollConnection = remember(drawerTravelPx) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    val dy = available.y
+                    val current = drawerExpandProgress.value
+                    if (current < 0.999f && dy != 0f) {
+                        val next = (current - dy / drawerTravelPx).coerceIn(0f, 1f)
+                        val consumedY = (current - next) * drawerTravelPx
+                        coroutineScope.launch { drawerExpandProgress.snapTo(next) }
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    val dy = available.y
+                    if (dy > 0f && drawerExpandProgress.value > 0.001f) {
+                        val current = drawerExpandProgress.value
+                        val next = (current - dy / drawerTravelPx).coerceIn(0f, 1f)
+                        val consumedY = (current - next) * drawerTravelPx
+                        coroutineScope.launch { drawerExpandProgress.snapTo(next) }
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    val current = drawerExpandProgress.value
+                    if (current in 0.001f..0.999f) {
+                        settleDrawerSuspend(available.y)
+                        return Velocity(0f, available.y)
+                    }
+                    return Velocity.Zero
+                }
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    val current = drawerExpandProgress.value
+                    if (current in 0.001f..0.999f) {
+                        settleDrawerSuspend(available.y)
+                        return Velocity(0f, available.y)
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
+        val bgInteractionSource = remember { MutableInteractionSource() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .offset {
+                    val y = ((1f - playerExpandProgress.value) * screenHeightPx).roundToInt()
+                    IntOffset(0, y)
+                }
+                .background(
+                    Brush.verticalGradient(
+                        0f to bgTop,
+                        0.52f to bgMiddle,
+                        1f to bgBottom,
+                    ),
+                )
+                .clickable(
+                    interactionSource = bgInteractionSource,
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            // Layer 1: Full-screen Player artwork & transport controls (vertical drag collapses to Mini-Player)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = drawerExpandProgress.value.coerceIn(0f, 1f)
+                        alpha = (1f - p * 1.35f).coerceIn(0f, 1f)
+                        val s = 1f - p * 0.045f
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .draggable(
+                        state = playerCollapseDragState,
+                        orientation = Orientation.Vertical,
+                        enabled = canDragCollapsePlayer,
+                        onDragStopped = { velocity ->
+                            coroutineScope.launch { settlePlayerSuspend(velocity) }
+                        },
+                    ),
+            ) {
+                PlayerMainContent(
+                    track = track,
+                    hasPrevious = queue.hasPrevious,
+                    hasNext = queue.hasNext,
+                    isPlaying = isPlaying,
+                    isLoading = isLoading,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    repeatOneEnabled = repeatOneEnabled,
+                    isLiked = isLiked,
+                    hasLyrics = hasLyrics,
+                    onDismiss = onDismiss,
+                    onOpenLyrics = { onOpenDrawerTab(1) },
+                    onToggleLike = onToggleLike,
+                    onSaveToPlaylist = onSaveToPlaylist,
+                    onOpenTrackMenu = onOpenTrackMenu,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSeekTo = onSeekTo,
+                    onSkipPrevious = onSkipPrevious,
+                    onSkipNext = onSkipNext,
+                    onShuffleQueue = onShuffleQueue,
+                    onToggleRepeatOne = onToggleRepeatOne,
+                )
+            }
+
+            // Layer 2: Compact Top Mini-Player Strip (fades in when drawer expands; tap or drag down collapses drawer)
+            if (showCompactTopBar) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .height(64.dp)
+                        .graphicsLayer {
+                            val p = drawerExpandProgress.value.coerceIn(0f, 1f)
+                            alpha = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                        }
+                        .draggable(
+                            state = drawerVerticalDragState,
+                            orientation = Orientation.Vertical,
+                            onDragStopped = { velocity ->
+                                coroutineScope.launch { settleDrawerSuspend(velocity) }
+                            },
+                        )
+                        .clickable { onDrawerSettled(false) }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    YtmArtworkBox(
+                        imageUrl = track.thumbnailUrl,
+                        contentDescription = track.title,
+                        size = 44.dp,
+                        cornerRadius = 6.dp,
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.title,
+                            color = YtmColors.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = track.artistLine.ifBlank { "Unknown artist" },
+                            color = Color(0xB8FFFFFF),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onTogglePlayPause, enabled = !isLoading) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                color = YtmColors.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
+                                tint = YtmColors.White,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Layer 3: Morphing Up Next / Lyrics Sheet with synced HorizontalPager
+            val drawerSurfaceColor = lerp(
+                Color(0x1EFFFFFF),
+                sheetBg,
+                (drawerExpandProgress.value * 1.55f).coerceIn(0f, 1f),
+            )
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(drawerExpandedHeightDp)
+                    .offset {
+                        val p = drawerExpandProgress.value.coerceIn(0f, 1f)
+                        val y = collapsedDrawerTopPx + (expandedDrawerTopPx - collapsedDrawerTopPx) * p
+                        IntOffset(0, y.roundToInt())
+                    },
+                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                color = drawerSurfaceColor,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding(),
+                ) {
+                    // Draggable handle + synced UP NEXT | LYRICS tab header
+                    DrawerHeaderTabBar(
+                        pagerPosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                            .coerceIn(0f, 1f),
+                        drawerProgress = drawerExpandProgress.value.coerceIn(0f, 1f),
+                        onTabClick = { targetTab ->
+                            if (drawerExpandProgress.value < 0.5f) {
+                                onOpenDrawerTab(targetTab)
+                            } else {
+                                onDrawerTabChanged(targetTab)
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(targetTab)
+                                }
+                            }
+                        },
+                        onHandleClick = {
+                            onDrawerSettled(drawerExpandProgress.value < 0.5f)
+                        },
+                        modifier = Modifier.draggable(
+                            state = drawerVerticalDragState,
+                            orientation = Orientation.Vertical,
+                            onDragStopped = { velocity ->
+                                coroutineScope.launch { settleDrawerSuspend(velocity) }
+                            },
+                        ),
+                    )
+
+                    // HorizontalPager body (Page 0 = UP NEXT, Page 1 = 3-Layer Karaoke LYRICS)
+                    if (showPagerBody) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .graphicsLayer {
+                                    alpha = ((drawerExpandProgress.value - 0.05f) / 0.35f).coerceIn(0f, 1f)
+                                }
+                                .nestedScroll(drawerNestedScrollConnection),
+                        ) {
+                            HorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier.fillMaxSize(),
+                                beyondViewportPageCount = 1,
+                            ) { page ->
+                                when (page) {
+                                    0 -> UpNextQueuePage(
+                                        queue = queue,
+                                        onShuffleQueue = onShuffleQueue,
+                                        onSelectQueueIndex = onSelectQueueIndex,
+                                    )
+
+                                    else -> KaraokeLyricsContent(
+                                        albumColors = albumColors,
+                                        lyricsState = lyricsState,
+                                        isVisible = isKaraokeVisible,
+                                        isPlaying = isPlaying,
+                                        isLoadingPlayback = isLoading,
+                                        positionMs = positionMs,
+                                        durationMs = durationMs,
+                                        hasPrevious = queue.hasPrevious,
+                                        hasNext = queue.hasNext,
+                                        onSelectProvider = onSelectLyricsProvider,
+                                        onSeekTo = onSeekTo,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onSkipPrevious = onSkipPrevious,
+                                        onSkipNext = onSkipNext,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerHeaderTabBar(
+    pagerPosition: Float,
+    drawerProgress: Float,
+    onTabClick: (Int) -> Unit,
+    onHandleClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val upNextActiveWeight = (1f - pagerPosition).coerceIn(0f, 1f)
+    val lyricsActiveWeight = pagerPosition.coerceIn(0f, 1f)
+
+    val upNextColor = if (drawerProgress > 0.15f) {
+        lerp(Color(0x88FFFFFF), YtmColors.White, upNextActiveWeight)
+    } else {
+        Color(0xDDFFFFFF)
+    }
+    val lyricsColor = if (drawerProgress > 0.15f) {
+        lerp(Color(0x88FFFFFF), YtmColors.White, lyricsActiveWeight)
+    } else {
+        Color(0xB8FFFFFF)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Drag handle pill
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onHandleClick,
+                )
+                .padding(bottom = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0x66FFFFFF)),
+            )
+        }
+
+        // UP NEXT | LYRICS synchronized tabs
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onTabClick(0) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.up_next).uppercase(),
+                    color = upNextColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onTabClick(1) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.lyrics).uppercase(),
+                    color = lyricsColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                )
+            }
+        }
+
+        // Smooth sliding underline indicator tracking HorizontalPager offset directly
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .height(2.dp)
+                .graphicsLayer { alpha = drawerProgress },
+        ) {
+            val halfWidth = maxWidth / 2f
+            val indicatorWidth = halfWidth * 0.62f
+            val centerMargin = (halfWidth - indicatorWidth) / 2f
+            val offsetX = centerMargin + halfWidth * pagerPosition
+
+            Box(
+                modifier = Modifier
+                    .offset(x = offsetX)
+                    .width(indicatorWidth)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(YtmColors.White),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun UpNextQueuePage(
+    queue: QueueState,
+    onShuffleQueue: () -> Unit,
+    onSelectQueueIndex: (Int) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        val songCountLabel = if (queue.tracks.size == 1) "1 song" else "${queue.tracks.size} songs"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = queue.sourceLabel,
+                    color = Color(0x99FFFFFF),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = songCountLabel,
+                    color = YtmColors.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Surface(
+                onClick = onShuffleQueue,
+                shape = RoundedCornerShape(50),
+                color = Color(0x1EFFFFFF),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = null,
+                        tint = YtmColors.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.shuffle),
+                        color = YtmColors.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            itemsIndexed(
+                items = queue.tracks,
+                key = { index, item -> "q_${index}_${item.id}" },
+            ) { index, item ->
+                val isCurrent = index == queue.currentIndex
+                YtmTrackRow(
+                    track = item,
+                    isPlayingTrack = isCurrent,
+                    highlightBackground = if (isCurrent) Color(0x1AFFFFFF) else Color.Transparent,
+                    onClick = { onSelectQueueIndex(index) },
+                    trailing = {
+                        Icon(
+                            imageVector = Icons.Rounded.DragHandle,
+                            contentDescription = null,
+                            tint = Color(0x88FFFFFF),
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .size(22.dp),
+                        )
+                    },
+                )
+            }
+
+            if (queue.isLoadingRadio) {
+                item(key = "loading_radio_footer") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color(0xAAFFFFFF),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = stringResource(R.string.loading_radio_mix),
+                            color = Color(0x99FFFFFF),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -212,7 +814,6 @@ private fun PlayerMainContent(
     isLiked: Boolean,
     hasLyrics: Boolean,
     onDismiss: () -> Unit,
-    onOpenQueue: () -> Unit,
     onOpenLyrics: () -> Unit,
     onToggleLike: () -> Unit,
     onSaveToPlaylist: () -> Unit,
@@ -622,313 +1223,8 @@ private fun PlayerMainContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // Bottom Queue / Lyrics handle bar matching PLAYER.jpg & SCROLLPLAYER.jpg
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-            color = Color(0x18FFFFFF),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenQueue)
-                    .padding(top = 10.dp, bottom = 14.dp, start = 24.dp, end = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color(0x55FFFFFF)),
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    Text(
-                        text = stringResource(R.string.up_next).uppercase(),
-                        color = YtmColors.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenQueue)
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.lyrics).uppercase(),
-                        color = Color(0xAAFFFFFF),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenLyrics)
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Expanded Up Next Queue view matching RefrensiDesign/QUEUE(WaitingList.jpg.
- */
-@Composable
-private fun ExpandedQueueView(
-    track: FfiTrack,
-    queue: QueueState,
-    albumColors: AlbumColors,
-    isPlaying: Boolean,
-    isLoading: Boolean,
-    onBackToPlayer: () -> Unit,
-    onOpenLyrics: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onShuffleQueue: () -> Unit,
-    onSelectQueueIndex: (Int) -> Unit,
-) {
-    val sheetBg by animateColorAsState(
-        targetValue = albumColors.sheetSurface,
-        animationSpec = tween(durationMillis = 450),
-        label = "queueSheetBg",
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-    ) {
-        // Compact top mini-player strip matching QUEUE(WaitingList.jpg
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .clickable(onClick = onBackToPlayer)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            YtmArtworkBox(
-                imageUrl = track.thumbnailUrl,
-                contentDescription = track.title,
-                size = 44.dp,
-                cornerRadius = 6.dp,
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    color = YtmColors.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = track.artistLine.ifBlank { "Unknown artist" },
-                    color = Color(0xB8FFFFFF),
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = onTogglePlayPause, enabled = !isLoading) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        color = YtmColors.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
-                        tint = YtmColors.White,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
-            }
-        }
-
-        // Rounded Up Next sheet surface
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-            color = sheetBg,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding(),
-            ) {
-                // Drag handle
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onBackToPlayer)
-                        .padding(top = 12.dp, bottom = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(36.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0x55FFFFFF)),
-                    )
-                }
-
-                // Header tabs: UP NEXT | LYRICS
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.up_next).uppercase(),
-                            color = YtmColors.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.7.sp,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.6f)
-                                .height(2.dp)
-                                .background(YtmColors.White),
-                        )
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(onClick = onOpenLyrics),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.lyrics).uppercase(),
-                            color = Color(0x99FFFFFF),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.7.sp,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-                }
-
-                // Queue controls row
-                val songCountLabel = if (queue.tracks.size == 1) "1 song" else "${queue.tracks.size} songs"
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = queue.sourceLabel,
-                            color = Color(0x99FFFFFF),
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = songCountLabel,
-                            color = YtmColors.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Surface(
-                        onClick = onShuffleQueue,
-                        shape = RoundedCornerShape(50),
-                        color = Color(0x1EFFFFFF),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = null,
-                                tint = YtmColors.White,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.shuffle),
-                                color = YtmColors.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                }
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                ) {
-                    itemsIndexed(
-                        items = queue.tracks,
-                        key = { index, item -> "q_${index}_${item.id}" },
-                    ) { index, item ->
-                        val isCurrent = index == queue.currentIndex
-                        YtmTrackRow(
-                            track = item,
-                            isPlayingTrack = isCurrent,
-                            highlightBackground = if (isCurrent) Color(0x1AFFFFFF) else Color.Transparent,
-                            onClick = { onSelectQueueIndex(index) },
-                            trailing = {
-                                Icon(
-                                    imageVector = Icons.Rounded.DragHandle,
-                                    contentDescription = null,
-                                    tint = Color(0x88FFFFFF),
-                                    modifier = Modifier
-                                        .padding(start = 8.dp)
-                                        .size(22.dp),
-                                )
-                            },
-                        )
-                    }
-
-                    if (queue.isLoadingRadio) {
-                        item(key = "loading_radio_footer") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                CircularProgressIndicator(
-                                    color = Color(0xAAFFFFFF),
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = stringResource(R.string.loading_radio_mix),
-                                    color = Color(0x99FFFFFF),
-                                    fontSize = 13.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Dedicated bottom space where the morphing collapsed UP NEXT | LYRICS handle docks cleanly
+        Spacer(modifier = Modifier.height(92.dp))
     }
 }
 

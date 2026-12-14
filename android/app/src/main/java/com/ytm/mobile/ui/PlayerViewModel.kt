@@ -5,9 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ytm.mobile.data.LocalPlaylist
 import com.ytm.mobile.data.LocalStorage
+import com.ytm.mobile.data.LyricsEnrichment
+import com.ytm.mobile.data.LyricsTranslator
+import com.ytm.mobile.data.PlayHistoryEntry
 import com.ytm.mobile.data.SavedCollection
 import com.ytm.mobile.data.YtmRepository
+import com.ytm.mobile.ffi.FfiAlbumItem
 import com.ytm.mobile.ffi.FfiArtistDetails
+import com.ytm.mobile.ffi.FfiArtistItem
 import com.ytm.mobile.ffi.FfiCollectionDetails
 import com.ytm.mobile.ffi.FfiLyrics
 import com.ytm.mobile.ffi.FfiLyricsSource
@@ -23,7 +28,11 @@ import com.ytm.mobile.playback.QueueState
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.DynamicPaletteExtractor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,13 +49,6 @@ enum class AppTab {
     HOME,
     SEARCH,
     LIBRARY,
-}
-
-enum class NowPlayingOverlay {
-    CLOSED,
-    PLAYER,
-    QUEUE,
-    LYRICS,
 }
 
 enum class SearchCategoryFilter {
@@ -91,8 +93,14 @@ sealed interface DetailPage {
 
 data class HomeUiState(
     val selectedMood: String? = null,
+    val speedDialTracks: List<FfiTrack> = emptyList(),
     val quickPicks: List<FfiTrack> = emptyList(),
+    val similarSectionTitle: String? = null,
+    val similarTracks: List<FfiTrack> = emptyList(),
+    val similarAlbums: List<FfiAlbumItem> = emptyList(),
+    val similarArtists: List<FfiArtistItem> = emptyList(),
     val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
 )
 
@@ -131,6 +139,8 @@ data class LyricsUiState(
     val isLoading: Boolean = false,
     val lyrics: FfiLyrics? = null,
     val selectedSourceIndex: Int = 0,
+    val enrichment: LyricsEnrichment? = null,
+    val isTranslating: Boolean = false,
     val errorMessage: String? = null,
 ) {
     val activeSource: FfiLyricsSource?
@@ -140,7 +150,9 @@ data class LyricsUiState(
 data class NavigationUiState(
     val activeTab: AppTab = AppTab.HOME,
     val detailStack: List<DetailPage> = emptyList(),
-    val nowPlayingOverlay: NowPlayingOverlay = NowPlayingOverlay.CLOSED,
+    val isPlayerExpanded: Boolean = false,
+    val isDrawerExpanded: Boolean = false,
+    val drawerTab: Int = 0, // 0 = UP NEXT, 1 = LYRICS
 ) {
     val activeDetail: DetailPage?
         get() = detailStack.lastOrNull()
@@ -192,8 +204,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var homeLoadJob: Job? = null
     private var searchJob: Job? = null
     private var lyricsJob: Job? = null
+    private var enrichmentJob: Job? = null
     private var paletteJob: Job? = null
     private var radioFetchJob: Job? = null
+
+    private var lastDefaultHomeQuery: String? = null
+    private var qualifiedPlayTrackedFor: Pair<Long, String>? = null
 
     private val searchCombined = combine(
         searchCoreState,
@@ -261,7 +277,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         observeCurrentTrackChanges()
-        loadInitialHomeFeed()
+        observeQualifiedPlayCounts()
+        generateDynamicHomeFeed(isRefresh = false)
     }
 
     private fun observeCurrentTrackChanges() {
@@ -272,17 +289,38 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 .collect { track ->
                     if (track == null) {
                         lyricsJob?.cancel()
+                        enrichmentJob?.cancel()
                         paletteJob?.cancel()
                         lyricsState.value = LyricsUiState()
                         albumColorsState.value = AlbumColors.Default
                     } else {
                         viewModelScope.launch {
-                            localStorage.recordPlayedTrack(track)
+                            localStorage.recordPlayedTrack(track, incrementPlayCount = false)
                         }
                         loadLyricsFor(track)
                         extractPaletteFor(track)
                     }
                 }
+        }
+    }
+
+    /**
+     * Increments persistent `playCount` once a track has actively played past 10 seconds
+     * so Home feed personalization weights tracks and artists the user genuinely listens to.
+     */
+    private fun observeQualifiedPlayCounts() {
+        viewModelScope.launch {
+            combine(PlaybackQueueStore.state, playerConnection.snapshot) { queue, snapshot ->
+                Triple(queue.queueGeneration, queue.currentTrack, snapshot)
+            }.collect { (generation, track, snapshot) ->
+                if (track == null || !snapshot.isPlaying || snapshot.positionMs < QUALIFIED_PLAY_MS) {
+                    return@collect
+                }
+                val key = generation to track.id
+                if (qualifiedPlayTrackedFor == key) return@collect
+                qualifiedPlayTrackedFor = key
+                localStorage.recordPlayedTrack(track, incrementPlayCount = true)
+            }
         }
     }
 
@@ -297,24 +335,100 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun loadInitialHomeFeed() {
+    /**
+     * Dynamically constructs a fresh personalized Home feed on every cold start and Pull-to-Refresh
+     * by mixing random seeds from Recent Play History, Liked Songs, and top frequent artists.
+     */
+    private fun generateDynamicHomeFeed(isRefresh: Boolean) {
         homeLoadJob?.cancel()
         homeLoadJob = viewModelScope.launch {
-            homeState.update { it.copy(isLoading = true, errorMessage = null) }
+            val hasExistingContent = homeState.value.quickPicks.isNotEmpty()
+            homeState.update {
+                it.copy(
+                    selectedMood = null,
+                    isLoading = !isRefresh && !hasExistingContent,
+                    isRefreshing = isRefresh,
+                    errorMessage = null,
+                )
+            }
             try {
-                val recent = localStorage.recentTracks.first()
-                val tracks = if (recent.isNotEmpty()) {
-                    runCatching { YtmRepository.fetchRadioQueue(recent.first().id) }
-                        .getOrNull()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?: YtmRepository.search(DEFAULT_HOME_QUERY)
-                } else {
-                    YtmRepository.search(DEFAULT_HOME_QUERY)
+                val history = localStorage.playHistory.first()
+                val liked = localStorage.likedTracks.first()
+
+                if (history.isEmpty() && liked.isEmpty()) {
+                    loadDefaultColdStartHome()
+                    return@launch
                 }
+
+                // 1. Speed Dial / Replay Mix rotation combining frequent, recent, and liked songs
+                val speedDialPool = buildRotatedSpeedDial(history, liked)
+
+                // 2. Pick 2–3 distinct random track seeds from Recent History + Liked Songs
+                val seedPool = buildList {
+                    val seen = HashSet<String>()
+                    history.take(12).forEach { entry ->
+                        if (seen.add(entry.track.id)) add(entry.track)
+                    }
+                    liked.take(15).forEach { track ->
+                        if (seen.add(track.id)) add(track)
+                    }
+                }.shuffled()
+                val trackSeeds = seedPool.take(3)
+
+                // 3. Pick 1 random favorite artist weighted by playCount + likes
+                val favoriteArtist = pickWeightedFavoriteArtist(history, liked)
+
+                // 4. Fetch Radio queues & artist discovery in parallel on Dispatchers.IO
+                val (radioLists, artistResults) = coroutineScope {
+                    val radioDeferreds = trackSeeds.map { seed ->
+                        async(Dispatchers.IO) {
+                            runCatching { YtmRepository.fetchRadioQueue(seed.id) }
+                                .getOrDefault(emptyList())
+                        }
+                    }
+                    val artistDeferred = favoriteArtist?.let { artist ->
+                        async(Dispatchers.IO) {
+                            runCatching { YtmRepository.searchAllCategories(artist) }.getOrNull()
+                        }
+                    }
+                    radioDeferreds.awaitAll() to artistDeferred?.await()
+                }
+
+                // Interleave radio tracks across seeds, dedup, and lightly shuffle in windows of 4
+                val interleavedQuickPicks = interleaveAndLightShuffle(radioLists, maxSize = 20)
+                val finalQuickPicks = when {
+                    interleavedQuickPicks.isNotEmpty() -> interleavedQuickPicks
+                    !artistResults?.songs.isNullOrEmpty() -> artistResults!!.songs.shuffled().take(18)
+                    else -> YtmRepository.search(nextDefaultQuery())
+                }
+
+                val quickPickHeadIds = finalQuickPicks.take(6).mapTo(HashSet()) { it.id }
+                val similarTracks = artistResults?.songs
+                    .orEmpty()
+                    .filterNot { it.id in quickPickHeadIds }
+                    .ifEmpty { artistResults?.songs.orEmpty() }
+                    .shuffled()
+                    .take(8)
+
+                val similarTitle = when {
+                    favoriteArtist != null &&
+                        (similarTracks.isNotEmpty() || !artistResults?.albums.isNullOrEmpty() || !artistResults?.artists.isNullOrEmpty()) ->
+                        "Similar to $favoriteArtist"
+
+                    else -> "Mixed for you"
+                }
+
                 homeState.update {
                     it.copy(
-                        quickPicks = tracks,
+                        selectedMood = null,
+                        speedDialTracks = if (speedDialPool.isNotEmpty()) speedDialPool else finalQuickPicks.take(12),
+                        quickPicks = finalQuickPicks,
+                        similarSectionTitle = similarTitle,
+                        similarTracks = similarTracks,
+                        similarAlbums = artistResults?.albums.orEmpty().take(10),
+                        similarArtists = artistResults?.artists.orEmpty().take(10),
                         isLoading = false,
+                        isRefreshing = false,
                         errorMessage = null,
                     )
                 }
@@ -324,6 +438,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 homeState.update {
                     it.copy(
                         isLoading = false,
+                        isRefreshing = false,
                         errorMessage = YtmRepository.formatError(e),
                     )
                 }
@@ -331,23 +446,123 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private suspend fun loadDefaultColdStartHome() {
+        val query = nextDefaultQuery()
+        val results = YtmRepository.searchAllCategories(query)
+        val songs = results.songs.ifEmpty { YtmRepository.search(DEFAULT_HOME_QUERIES.first()) }
+        val lightlyShuffled = songs.chunked(4).flatMap { it.shuffled() }
+        homeState.update {
+            it.copy(
+                selectedMood = null,
+                speedDialTracks = lightlyShuffled.take(10),
+                quickPicks = lightlyShuffled.take(20),
+                similarSectionTitle = "Mixed for you",
+                similarTracks = emptyList(),
+                similarAlbums = results.albums.take(10),
+                similarArtists = results.artists.take(10),
+                isLoading = false,
+                isRefreshing = false,
+                errorMessage = null,
+            )
+        }
+    }
+
+    private fun nextDefaultQuery(): String {
+        val candidates = DEFAULT_HOME_QUERIES.filterNot { it == lastDefaultHomeQuery }
+        val chosen = (candidates.ifEmpty { DEFAULT_HOME_QUERIES }).random()
+        lastDefaultHomeQuery = chosen
+        return chosen
+    }
+
+    private fun buildRotatedSpeedDial(
+        history: List<PlayHistoryEntry>,
+        liked: List<FfiTrack>,
+    ): List<FfiTrack> {
+        val topPlayed = history.sortedByDescending { it.playCount }.take(10).map { it.track }
+        val mostRecent = history.take(10).map { it.track }
+        val seen = HashSet<String>()
+        val combined = buildList {
+            mostRecent.take(3).forEach { if (seen.add(it.id)) add(it) }
+            (topPlayed + liked.take(12) + mostRecent.drop(3))
+                .shuffled()
+                .forEach { if (seen.add(it.id)) add(it) }
+        }
+        return combined.take(16)
+    }
+
+    private fun pickWeightedFavoriteArtist(
+        history: List<PlayHistoryEntry>,
+        liked: List<FfiTrack>,
+    ): String? {
+        val scores = LinkedHashMap<String, Int>()
+        val displayNames = LinkedHashMap<String, String>()
+
+        fun addScore(track: FfiTrack, weight: Int) {
+            val artist = track.artists.firstOrNull()?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("Unknown artist", ignoreCase = true) }
+                ?: track.artistLine.split(",", "&", "•").firstOrNull()?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("Unknown artist", ignoreCase = true) }
+                ?: return
+            val key = artist.lowercase()
+            displayNames.putIfAbsent(key, artist)
+            scores[key] = (scores[key] ?: 0) + weight
+        }
+
+        history.forEach { entry -> addScore(entry.track, entry.playCount.coerceAtLeast(1)) }
+        liked.forEach { track -> addScore(track, 3) }
+
+        val topKeys = scores.entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .map { it.key }
+        val chosenKey = topKeys.randomOrNull() ?: return null
+        return displayNames[chosenKey]
+    }
+
+    private fun interleaveAndLightShuffle(
+        lists: List<List<FfiTrack>>,
+        maxSize: Int,
+    ): List<FfiTrack> {
+        val nonEmpty = lists.filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return emptyList()
+        val seen = HashSet<String>()
+        val interleaved = ArrayList<FfiTrack>()
+        val maxLen = nonEmpty.maxOf { it.size }
+        for (i in 0 until maxLen) {
+            for (list in nonEmpty) {
+                val track = list.getOrNull(i) ?: continue
+                if (seen.add(track.id)) {
+                    interleaved.add(track)
+                    if (interleaved.size >= maxSize) break
+                }
+            }
+            if (interleaved.size >= maxSize) break
+        }
+        return interleaved.chunked(4).flatMap { it.shuffled() }
+    }
+
     fun selectMood(mood: String) {
         val currentMood = homeState.value.selectedMood
         val nextMood = if (currentMood == mood) null else mood
+        if (nextMood == null) {
+            generateDynamicHomeFeed(isRefresh = false)
+            return
+        }
         homeState.update { it.copy(selectedMood = nextMood, isLoading = true, errorMessage = null) }
         homeLoadJob?.cancel()
         homeLoadJob = viewModelScope.launch {
             try {
-                val query = if (nextMood != null) {
-                    "$nextMood music"
-                } else {
-                    DEFAULT_HOME_QUERY
-                }
-                val tracks = YtmRepository.search(query)
+                val results = YtmRepository.searchAllCategories("$nextMood music")
+                val tracks = results.songs.chunked(4).flatMap { it.shuffled() }
                 homeState.update {
                     it.copy(
                         quickPicks = tracks,
+                        similarSectionTitle = "$nextMood playlists & albums",
+                        similarTracks = emptyList(),
+                        similarAlbums = results.albums.take(10),
+                        similarArtists = results.artists.take(10),
                         isLoading = false,
+                        isRefreshing = false,
                         errorMessage = null,
                     )
                 }
@@ -357,6 +572,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 homeState.update {
                     it.copy(
                         isLoading = false,
+                        isRefreshing = false,
                         errorMessage = YtmRepository.formatError(e),
                     )
                 }
@@ -369,20 +585,33 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (mood != null) {
             homeLoadJob?.cancel()
             homeLoadJob = viewModelScope.launch {
-                homeState.update { it.copy(isLoading = true, errorMessage = null) }
+                homeState.update { it.copy(isRefreshing = true, errorMessage = null) }
                 try {
-                    val tracks = YtmRepository.search("$mood music")
-                    homeState.update { it.copy(quickPicks = tracks, isLoading = false) }
+                    val results = YtmRepository.searchAllCategories("$mood music")
+                    val tracks = results.songs.shuffled()
+                    homeState.update {
+                        it.copy(
+                            quickPicks = tracks,
+                            similarAlbums = results.albums.take(10),
+                            similarArtists = results.artists.take(10),
+                            isRefreshing = false,
+                            isLoading = false,
+                        )
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     homeState.update {
-                        it.copy(isLoading = false, errorMessage = YtmRepository.formatError(e))
+                        it.copy(
+                            isRefreshing = false,
+                            isLoading = false,
+                            errorMessage = YtmRepository.formatError(e),
+                        )
                     }
                 }
             }
         } else {
-            loadInitialHomeFeed()
+            generateDynamicHomeFeed(isRefresh = true)
         }
     }
 
@@ -682,10 +911,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * Plays a single tapped track immediately by resetting any old queue and fetching a
-     * matching Auto-Mix Radio queue (`RDAMVM<video_id>`) on [Dispatchers.IO] in the background.
-     */
     fun playSingleTrackWithRadio(track: FfiTrack, openPlayer: Boolean = false) {
         persistActiveSearchQuery()
         radioFetchJob?.cancel()
@@ -697,7 +922,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         )
         PlaybackQueueStore.setLoadingRadio(generation, true)
         if (openPlayer) {
-            setNowPlayingOverlay(NowPlayingOverlay.PLAYER)
+            setPlayerExpanded(true)
         }
 
         radioFetchJob = viewModelScope.launch {
@@ -712,9 +937,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * Plays a whole Album, Playlist, Artist Top Songs, or Liked Songs list starting from [startIndex].
-     */
     fun playCollection(
         tracks: List<FfiTrack>,
         startIndex: Int = 0,
@@ -731,7 +953,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             autoMixEnabled = true,
         )
         if (openPlayer) {
-            setNowPlayingOverlay(NowPlayingOverlay.PLAYER)
+            setPlayerExpanded(true)
         }
     }
 
@@ -927,7 +1149,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val browseId = track.artistBrowseId
         val artistName = track.artists.firstOrNull()?.takeIf { it.isNotBlank() }
             ?: track.artistLine.split(",", "&", "•").firstOrNull()?.trim().orEmpty()
-        setNowPlayingOverlay(NowPlayingOverlay.CLOSED)
+        setPlayerExpanded(false)
         if (!browseId.isNullOrBlank()) {
             openArtist(
                 browseId = browseId,
@@ -972,35 +1194,36 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         playerConnection.skipToPrevious()
     }
 
-    fun openNowPlaying() {
-        if (PlaybackQueueStore.state.value.currentTrack != null) {
-            setNowPlayingOverlay(NowPlayingOverlay.PLAYER)
+    fun setPlayerExpanded(expanded: Boolean) {
+        if (expanded && PlaybackQueueStore.state.value.currentTrack == null) return
+        navigationState.update {
+            it.copy(
+                isPlayerExpanded = expanded,
+                isDrawerExpanded = if (expanded) it.isDrawerExpanded else false,
+            )
+        }
+        if (!expanded) {
+            playerConnection.setHighFrequencyPolling(false)
         }
     }
 
-    fun openQueueOverlay() {
-        if (PlaybackQueueStore.state.value.currentTrack != null) {
-            setNowPlayingOverlay(NowPlayingOverlay.QUEUE)
+    fun setDrawerExpanded(expanded: Boolean, tab: Int? = null) {
+        if (expanded && PlaybackQueueStore.state.value.currentTrack == null) return
+        navigationState.update {
+            it.copy(
+                isPlayerExpanded = if (expanded) true else it.isPlayerExpanded,
+                isDrawerExpanded = expanded,
+                drawerTab = tab ?: it.drawerTab,
+            )
         }
     }
 
-    fun openKaraokeLyrics() {
-        if (PlaybackQueueStore.state.value.currentTrack != null) {
-            setNowPlayingOverlay(NowPlayingOverlay.LYRICS)
-        }
+    fun setDrawerTab(tab: Int) {
+        navigationState.update { it.copy(drawerTab = tab.coerceIn(0, 1)) }
     }
 
-    fun closeNowPlaying() {
-        setNowPlayingOverlay(NowPlayingOverlay.CLOSED)
-    }
-
-    fun returnToPlayerFromSubOverlay() {
-        setNowPlayingOverlay(NowPlayingOverlay.PLAYER)
-    }
-
-    private fun setNowPlayingOverlay(overlay: NowPlayingOverlay) {
-        navigationState.update { it.copy(nowPlayingOverlay = overlay) }
-        playerConnection.setHighFrequencyPolling(overlay == NowPlayingOverlay.LYRICS)
+    fun setKaraokePollingActive(active: Boolean) {
+        playerConnection.setHighFrequencyPolling(active)
     }
 
     fun selectLibraryFilter(filter: String) {
@@ -1016,7 +1239,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectLyricsProvider(index: Int) {
-        lyricsState.update { it.copy(selectedSourceIndex = index) }
+        lyricsState.update {
+            it.copy(
+                selectedSourceIndex = index,
+                enrichment = null,
+                isTranslating = false,
+            )
+        }
+        val state = lyricsState.value
+        val trackId = state.trackId ?: return
+        val source = state.activeSource ?: return
+        enrichLyricsSource(trackId, source)
     }
 
     fun dismissPlaybackError() {
@@ -1029,17 +1262,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun loadLyricsFor(track: FfiTrack) {
         lyricsJob?.cancel()
+        enrichmentJob?.cancel()
         lyricsState.value = LyricsUiState(trackId = track.id, isLoading = true)
         lyricsJob = viewModelScope.launch {
             try {
                 val result = YtmRepository.fetchLyrics(track)
-                lyricsState.value = LyricsUiState(
+                val nextState = LyricsUiState(
                     trackId = track.id,
                     isLoading = false,
                     lyrics = result,
                     selectedSourceIndex = 0,
+                    enrichment = null,
+                    isTranslating = false,
                     errorMessage = null,
                 )
+                lyricsState.value = nextState
+                nextState.activeSource?.let { source ->
+                    enrichLyricsSource(track.id, source)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1049,6 +1289,36 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     lyrics = null,
                     errorMessage = YtmRepository.formatError(e),
                 )
+            }
+        }
+    }
+
+    /**
+     * Runs batched Romaji/Latin transliteration + Indonesian translation asynchronously in the
+     * background so original synced lyrics display immediately without waiting.
+     */
+    private fun enrichLyricsSource(trackId: String, source: FfiLyricsSource) {
+        enrichmentJob?.cancel()
+        if (source.lines.isEmpty()) return
+        lyricsState.update { current ->
+            if (current.trackId == trackId && current.activeSource?.providerKey == source.providerKey) {
+                current.copy(isTranslating = true)
+            } else {
+                current
+            }
+        }
+        enrichmentJob = viewModelScope.launch {
+            val enriched = LyricsTranslator.enrich(
+                context = getApplication(),
+                videoId = trackId,
+                source = source,
+            )
+            lyricsState.update { current ->
+                if (current.trackId == trackId && current.activeSource?.providerKey == source.providerKey) {
+                    current.copy(enrichment = enriched, isTranslating = false)
+                } else {
+                    current
+                }
             }
         }
     }
@@ -1074,6 +1344,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     companion object {
-        private const val DEFAULT_HOME_QUERY = "top global music hits"
+        private const val QUALIFIED_PLAY_MS = 10_000L
+        private val DEFAULT_HOME_QUERIES = listOf(
+            "top global music hits",
+            "popular pop music hits",
+            "trending chill music",
+            "best viral songs mix",
+        )
     }
 }

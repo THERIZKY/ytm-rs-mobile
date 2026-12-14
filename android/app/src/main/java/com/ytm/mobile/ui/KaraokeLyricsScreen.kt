@@ -1,6 +1,6 @@
 package com.ytm.mobile.ui
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -9,6 +9,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -21,10 +24,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -33,7 +34,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -64,67 +64,67 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytm.mobile.R
+import com.ytm.mobile.data.LyricsEnrichment
+import com.ytm.mobile.data.LyricsTranslator
 import com.ytm.mobile.ffi.FfiLyricLine
 import com.ytm.mobile.ffi.FfiLyricPart
 import com.ytm.mobile.ffi.FfiLyricsSource
 import com.ytm.mobile.ffi.FfiLyricsSync
-import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
 import java.util.Locale
 
 /**
- * Full-screen Apple Music / Better Lyrics style Karaoke Synced Lyrics screen:
+ * Apple Music / Better Lyrics style 3-Layer Karaoke Synced Lyrics page designed to embed
+ * seamlessly inside the HorizontalPager drawer of NowPlayingScreen:
  * - Soft dynamic ambient gradient derived from the current track's album art Palette
- * - Left-aligned large bold lyrics
- * - Smooth left-to-right progress highlight sweep (word/syllable sweep when WORD-synced,
- *   continuous line sweep + scale/fade fallback when LINE-synced)
- * - Romanization and translations directly beneath each lyric line when provided by ytm-core
- * - ~35% opacity dimmed inactive lines, smooth auto-scroll, and tap-any-line to seek ExoPlayer
+ * - Left-aligned large bold lyrics with left-to-right sweep highlight (WORD or LINE sync)
+ * - Automatic 3-layer / 2-layer / 1-layer rendering:
+ *     * Non-Latin script (JP/KR/CN/etc.): Original + Romaji/Latin + Indonesian translation
+ *     * Foreign Latin script (EN/ES/etc.): Original + Indonesian translation (no duplicate Romaji)
+ *     * Indonesian (`id`): Original lyrics only
+ * - Smooth fade-in as background translation completes, smooth auto-scroll, tap-to-seek.
  */
 @Composable
-fun KaraokeLyricsScreen(
-    track: FfiTrack,
+fun KaraokeLyricsContent(
     albumColors: AlbumColors,
     lyricsState: LyricsUiState,
+    isVisible: Boolean,
     isPlaying: Boolean,
     isLoadingPlayback: Boolean,
     positionMs: Long,
     durationMs: Long,
     hasPrevious: Boolean,
     hasNext: Boolean,
-    onBackToPlayer: () -> Unit,
     onSelectProvider: (Int) -> Unit,
     onSeekTo: (Long) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onBackToPlayer)
-
     val bgTop by animateColorAsState(
-        targetValue = albumColors.backgroundTop,
-        animationSpec = tween(durationMillis = 600),
+        targetValue = albumColors.sheetSurface,
+        animationSpec = tween(durationMillis = 550),
         label = "karaokeBgTop",
     )
     val bgMiddle by animateColorAsState(
         targetValue = albumColors.backgroundMiddle,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 550),
         label = "karaokeBgMid",
     )
     val bgBottom by animateColorAsState(
         targetValue = albumColors.backgroundBottom,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 550),
         label = "karaokeBgBot",
     )
     val glowAccent by animateColorAsState(
         targetValue = albumColors.accent,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 550),
         label = "karaokeAccent",
     )
 
@@ -132,99 +132,83 @@ fun KaraokeLyricsScreen(
     val activeSource: FfiLyricsSource? = lyricsState.activeSource
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
                     0f to bgTop,
-                    0.45f to bgMiddle,
+                    0.48f to bgMiddle,
                     1f to bgBottom,
                 ),
             ),
     ) {
-        // Subtle ambient bloom layer for Apple Music depth
+        // Subtle ambient radial bloom for Apple Music depth
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            glowAccent.copy(alpha = 0.12f),
+                            glowAccent.copy(alpha = 0.14f),
                             Color.Transparent,
                         ),
-                        center = Offset(300f, 380f),
-                        radius = 950f,
+                        center = Offset(280f, 320f),
+                        radius = 900f,
                     ),
                 ),
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
-            // Compact header with album art, title/artist, and close button
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                YtmArtworkBox(
-                    imageUrl = track.thumbnailUrl,
-                    contentDescription = track.title,
-                    size = 44.dp,
-                    cornerRadius = 8.dp,
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        color = YtmColors.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = track.artistLine.ifBlank { "Unknown artist" },
-                        color = Color(0xB3FFFFFF),
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(onClick = onBackToPlayer) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = stringResource(R.string.close),
-                        tint = YtmColors.White,
-                        modifier = Modifier.size(30.dp),
-                    )
-                }
-            }
-
-            // Provider selector chips when multiple providers (e.g. Better Lyrics, LRCLib, YTM) are available
-            if (sources.size > 1) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Provider chips (if multiple sources) + subtle translating indicator
+            if (sources.size > 1 || lyricsState.isTranslating) {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    itemsIndexed(sources) { index, source ->
-                        val selected = index == lyricsState.selectedSourceIndex
-                        Surface(
-                            onClick = { onSelectProvider(index) },
-                            shape = RoundedCornerShape(50),
-                            color = if (selected) YtmColors.White else Color(0x22FFFFFF),
-                        ) {
-                            Text(
-                                text = source.providerName,
-                                color = if (selected) YtmColors.Black else Color(0xDDFFFFFF),
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            )
+                    if (sources.size > 1) {
+                        itemsIndexed(sources) { index, source ->
+                            val selected = index == lyricsState.selectedSourceIndex
+                            Surface(
+                                onClick = { onSelectProvider(index) },
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) YtmColors.White else Color(0x22FFFFFF),
+                            ) {
+                                Text(
+                                    text = source.providerName,
+                                    color = if (selected) YtmColors.Black else Color(0xDDFFFFFF),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (lyricsState.isTranslating) {
+                        item(key = "translating_badge") {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0x1EFFFFFF),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color(0xCCFFFFFF),
+                                        strokeWidth = 1.6.dp,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.translating_lyrics),
+                                        color = Color(0xCCFFFFFF),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -284,6 +268,8 @@ fun KaraokeLyricsScreen(
                     else -> {
                         KaraokeLyricsList(
                             source = activeSource,
+                            enrichment = lyricsState.enrichment,
+                            isVisible = isVisible,
                             positionMs = positionMs,
                             onSeekTo = onSeekTo,
                         )
@@ -294,7 +280,7 @@ fun KaraokeLyricsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(32.dp)
+                        .height(26.dp)
                         .align(Alignment.TopCenter)
                         .background(
                             Brush.verticalGradient(
@@ -307,7 +293,7 @@ fun KaraokeLyricsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(42.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
@@ -328,7 +314,7 @@ fun KaraokeLyricsScreen(
                     durationMs = durationMs,
                     onSeekTo = onSeekTo,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -342,13 +328,13 @@ fun KaraokeLyricsScreen(
                             imageVector = Icons.Rounded.SkipPrevious,
                             contentDescription = stringResource(R.string.previous_track),
                             tint = if (hasPrevious || positionMs > 3_000L) YtmColors.White else Color(0x55FFFFFF),
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(32.dp),
                         )
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(58.dp)
+                            .size(54.dp)
                             .clip(CircleShape)
                             .background(YtmColors.White)
                             .clickable(enabled = !isLoadingPlayback, onClick = onTogglePlayPause),
@@ -358,14 +344,14 @@ fun KaraokeLyricsScreen(
                             CircularProgressIndicator(
                                 color = YtmColors.Black,
                                 strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(22.dp),
                             )
                         } else {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
                                 tint = YtmColors.Black,
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier.size(30.dp),
                             )
                         }
                     }
@@ -378,7 +364,7 @@ fun KaraokeLyricsScreen(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = stringResource(R.string.next_track),
                             tint = if (hasNext) YtmColors.White else Color(0x55FFFFFF),
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(32.dp),
                         )
                     }
                 }
@@ -390,6 +376,8 @@ fun KaraokeLyricsScreen(
 @Composable
 private fun KaraokeLyricsList(
     source: FfiLyricsSource,
+    enrichment: LyricsEnrichment?,
+    isVisible: Boolean,
     positionMs: Long,
     onSeekTo: (Long) -> Unit,
 ) {
@@ -400,12 +388,18 @@ private fun KaraokeLyricsList(
         -1
     }
 
+    val sourceHasNonLatin = remember(source.providerKey, source.lines) {
+        source.lines.any { !it.instrumental && LyricsTranslator.containsNonLatinScript(it.text) }
+    }
+    val detectedLang = enrichment?.detectedLanguage?.takeIf { it.isNotBlank() } ?: source.language
+    val isIndonesianSong = LyricsTranslator.isIndonesianCode(detectedLang) && !sourceHasNonLatin
+
     val listState = rememberLazyListState()
     val density = LocalDensity.current
-    val focusTopOffsetPx = remember(density) { with(density) { 120.dp.roundToPx() } }
+    val focusTopOffsetPx = remember(density) { with(density) { 112.dp.roundToPx() } }
 
-    LaunchedEffect(activeIndex, source.providerKey) {
-        if (isSynced && activeIndex >= 0 && !listState.isScrollInProgress) {
+    LaunchedEffect(activeIndex, source.providerKey, isVisible) {
+        if (isVisible && isSynced && activeIndex >= 0 && !listState.isScrollInProgress) {
             listState.animateScrollToItem(
                 index = activeIndex,
                 scrollOffset = -focusTopOffsetPx,
@@ -419,8 +413,8 @@ private fun KaraokeLyricsList(
         contentPadding = PaddingValues(
             start = 24.dp,
             end = 24.dp,
-            top = 56.dp,
-            bottom = 200.dp,
+            top = 40.dp,
+            bottom = 180.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
@@ -436,6 +430,10 @@ private fun KaraokeLyricsList(
                 isPast = isSynced && activeIndex >= 0 && index < activeIndex,
                 positionMs = positionMs,
                 nextLineStartMs = nextStartMs,
+                isIndonesianSong = isIndonesianSong,
+                enrichedRomaji = enrichment?.romajiByIndex?.get(index),
+                enrichedIndonesian = enrichment?.indonesianByIndex?.get(index),
+                hasEnrichment = enrichment != null,
                 onClick = if (isSynced) {
                     { onSeekTo(line.startMs.toLong()) }
                 } else {
@@ -477,6 +475,10 @@ private fun KaraokeLyricLineRow(
     isPast: Boolean,
     positionMs: Long,
     nextLineStartMs: Long?,
+    isIndonesianSong: Boolean,
+    enrichedRomaji: String?,
+    enrichedIndonesian: String?,
+    hasEnrichment: Boolean,
     onClick: (() -> Unit)?,
 ) {
     val targetScale = when {
@@ -486,7 +488,7 @@ private fun KaraokeLyricLineRow(
     }
     val scale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "lyricLineScale",
     )
 
@@ -497,7 +499,7 @@ private fun KaraokeLyricLineRow(
             isPast -> 0.34f
             else -> 0.36f
         },
-        animationSpec = tween(durationMillis = 280),
+        animationSpec = tween(durationMillis = 260),
         label = "lyricLineAlpha",
     )
 
@@ -533,7 +535,36 @@ private fun KaraokeLyricLineRow(
 
     val mainParts = remember(line.parts) { line.parts.filterNot { it.isBackground } }
     val backgroundParts = remember(line.parts) { line.parts.filter { it.isBackground } }
-    val preferredTranslation = remember(line.translations) { pickPreferredTranslation(line) }
+    val isNonLatinLine = remember(line.text) { LyricsTranslator.containsNonLatinScript(line.text) }
+
+    // Layer 2 (Romaji/Latin): ONLY for non-Latin lines on non-Indonesian songs
+    val hasTimedRoman = !isIndonesianSong && isNonLatinLine && line.timedRoman.isNotEmpty()
+    val staticRoman = remember(isIndonesianSong, isNonLatinLine, line.romanization, enrichedRomaji, line.text) {
+        if (isIndonesianSong || !isNonLatinLine) {
+            null
+        } else {
+            val candidate = line.romanization?.takeIf { it.isNotBlank() }
+                ?: enrichedRomaji?.takeIf { it.isNotBlank() }
+            candidate?.takeIf { !it.equals(line.text, ignoreCase = true) }
+        }
+    }
+
+    // Layer 3 (Indonesian translation): ONLY for non-Indonesian songs (3rd line for JP/KR/CN, 2nd line for EN/ES)
+    val indonesianLine = remember(isIndonesianSong, line.translations, enrichedIndonesian, hasEnrichment, line.text) {
+        if (isIndonesianSong) {
+            null
+        } else {
+            val existingIndonesian = line.translations.firstOrNull {
+                LyricsTranslator.isIndonesianCode(it.language)
+            }?.text?.takeIf { it.isNotBlank() }
+
+            val candidate = existingIndonesian
+                ?: enrichedIndonesian?.takeIf { it.isNotBlank() }
+                ?: if (!hasEnrichment) pickPreferredTranslation(line) else null
+
+            candidate?.takeIf { !it.equals(line.text, ignoreCase = true) }
+        }
+    }
 
     val lineStartMs = line.startMs.toLong()
     val lineDurationMs = when {
@@ -544,7 +575,7 @@ private fun KaraokeLyricLineRow(
     }
 
     Column(modifier = rowModifier) {
-        // Primary lyric text with Apple Music / Better Lyrics left-to-right karaoke sweep
+        // Layer 1: Primary Original Lyric with Apple Music / Better Lyrics left-to-right karaoke sweep
         when {
             sync == FfiLyricsSync.WORD && isActive && mainParts.isNotEmpty() -> {
                 val karaokeText = buildWordSweepAnnotatedString(
@@ -628,47 +659,61 @@ private fun KaraokeLyricLineRow(
             }
         }
 
-        // Romanization (timed or static from ytm-core)
-        val hasTimedRoman = line.timedRoman.isNotEmpty()
-        val staticRoman = line.romanization?.takeIf { it.isNotBlank() }
-        if (hasTimedRoman || staticRoman != null) {
-            Spacer(modifier = Modifier.height(5.dp))
-            if (hasTimedRoman && isActive) {
-                val romanSweep = buildWordSweepAnnotatedString(
-                    parts = line.timedRoman,
-                    positionMs = positionMs,
-                    unsungAlpha = 0.34f,
-                    sungAlpha = 0.85f,
-                    glowEnabled = false,
-                )
-                Text(
-                    text = romanSweep,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            } else {
-                val romanText = staticRoman ?: line.timedRoman.joinToString(separator = "") { it.text }
-                Text(
-                    text = romanText,
-                    color = YtmColors.White.copy(alpha = if (isActive) 0.78f else 0.28f),
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+        // Layer 2: Romaji / Latin transliteration (only for non-Latin scripts)
+        AnimatedVisibility(
+            visible = hasTimedRoman || staticRoman != null,
+            enter = fadeIn(tween(260)) + expandVertically(tween(260)),
+            exit = fadeOut(tween(150)),
+        ) {
+            Column {
+                Spacer(modifier = Modifier.height(5.dp))
+                if (hasTimedRoman && isActive) {
+                    val romanSweep = buildWordSweepAnnotatedString(
+                        parts = line.timedRoman,
+                        positionMs = positionMs,
+                        unsungAlpha = 0.34f,
+                        sungAlpha = 0.86f,
+                        glowEnabled = false,
+                    )
+                    Text(
+                        text = romanSweep,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp,
+                        fontWeight = FontWeight.Normal,
+                        fontStyle = FontStyle.Italic,
+                    )
+                } else {
+                    val romanText = staticRoman ?: line.timedRoman.joinToString(separator = "") { it.text }
+                    if (romanText.isNotBlank()) {
+                        Text(
+                            text = romanText,
+                            color = YtmColors.White.copy(alpha = if (isActive) 0.78f else 0.28f),
+                            fontSize = 15.sp,
+                            lineHeight = 21.sp,
+                            fontWeight = FontWeight.Normal,
+                            fontStyle = FontStyle.Italic,
+                        )
+                    }
+                }
             }
         }
 
-        // Translation directly underneath when provided by ytm-core
-        if (!preferredTranslation.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = preferredTranslation,
-                color = YtmColors.White.copy(alpha = if (isActive) 0.70f else 0.24f),
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Normal,
-            )
+        // Layer 3: Indonesian translation (shown for all non-Indonesian songs)
+        AnimatedVisibility(
+            visible = !indonesianLine.isNullOrBlank(),
+            enter = fadeIn(tween(280)) + expandVertically(tween(280)),
+            exit = fadeOut(tween(150)),
+        ) {
+            Column {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = indonesianLine.orEmpty(),
+                    color = YtmColors.White.copy(alpha = if (isActive) 0.64f else 0.22f),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Normal,
+                )
+            }
         }
     }
 }
@@ -764,7 +809,6 @@ private fun buildLineSweepAnnotatedString(
     if (text.isEmpty()) return@buildAnnotatedString
     val len = text.length
     val clamped = progress.coerceIn(0f, 1f)
-    // Soft wide feather so line-level sweep feels organic rather than robotic
     val feather = (len * 0.22f).coerceIn(2.5f, 8f)
     val cursor = clamped * (len + feather)
 
@@ -832,6 +876,8 @@ private fun pickPreferredTranslation(line: FfiLyricLine): String? {
     if (line.translations.isEmpty()) return null
     val deviceLang = Locale.getDefault().language.lowercase(Locale.US)
     val preferred = line.translations.firstOrNull {
+        LyricsTranslator.isIndonesianCode(it.language)
+    } ?: line.translations.firstOrNull {
         it.language.lowercase(Locale.US).startsWith(deviceLang)
     } ?: line.translations.firstOrNull {
         it.language.lowercase(Locale.US).startsWith("en")

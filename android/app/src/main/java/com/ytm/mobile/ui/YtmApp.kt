@@ -1,16 +1,16 @@
 package com.ytm.mobile.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,13 +33,17 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,17 +53,25 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ytm.mobile.R
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.YtmColors
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @Composable
 fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     var menuTrack by remember { mutableStateOf<FfiTrack?>(null) }
     var menuPlaylistIdForRemoval by remember { mutableStateOf<String?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<FfiTrack?>(null) }
     var pendingTrackForNewPlaylist by remember { mutableStateOf<FfiTrack?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+
+    // Continuous 0f..1f gesture progress states for smooth swipe transitions
+    val playerExpandProgress = remember { Animatable(0f) }
+    val drawerExpandProgress = remember { Animatable(0f) }
 
     val playbackError = state.queue.errorMessage
     LaunchedEffect(playbackError) {
@@ -77,12 +89,63 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
         }
     }
 
-    val activeDetail = state.navigation.activeDetail
-    BackHandler(enabled = activeDetail != null && state.navigation.nowPlayingOverlay == NowPlayingOverlay.CLOSED) {
-        viewModel.popDetail()
+    val currentTrack = state.currentTrack
+    LaunchedEffect(currentTrack == null) {
+        if (currentTrack == null) {
+            drawerExpandProgress.snapTo(0f)
+            playerExpandProgress.snapTo(0f)
+        }
     }
 
-    val hasMiniPlayer = state.currentTrack != null
+    // Sync programmatic expand/collapse into Animatables without interrupting active velocity flings
+    LaunchedEffect(state.navigation.isPlayerExpanded) {
+        val target = if (state.navigation.isPlayerExpanded && state.currentTrack != null) 1f else 0f
+        if (abs(playerExpandProgress.targetValue - target) > 0.005f) {
+            playerExpandProgress.animateTo(
+                targetValue = target,
+                animationSpec = PlayerSheetSpring,
+            )
+        }
+    }
+
+    LaunchedEffect(state.navigation.isDrawerExpanded) {
+        val target = if (state.navigation.isDrawerExpanded && state.currentTrack != null) 1f else 0f
+        if (abs(drawerExpandProgress.targetValue - target) > 0.005f) {
+            drawerExpandProgress.animateTo(
+                targetValue = target,
+                animationSpec = PlayerSheetSpring,
+            )
+        }
+    }
+
+    val activeDetail = state.navigation.activeDetail
+    val isPlayerOverlayVisible by remember {
+        derivedStateOf { playerExpandProgress.value > 0.001f }
+    }
+    val canHandleBack by remember(activeDetail, currentTrack) {
+        derivedStateOf {
+            (currentTrack != null && (drawerExpandProgress.value > 0.2f || playerExpandProgress.value > 0.2f)) ||
+                activeDetail != null
+        }
+    }
+
+    BackHandler(enabled = canHandleBack) {
+        when {
+            currentTrack != null && drawerExpandProgress.value > 0.2f -> {
+                viewModel.setDrawerExpanded(false)
+            }
+
+            currentTrack != null && playerExpandProgress.value > 0.2f -> {
+                viewModel.setPlayerExpanded(false)
+            }
+
+            activeDetail != null -> {
+                viewModel.popDetail()
+            }
+        }
+    }
+
+    val hasMiniPlayer = currentTrack != null
     // Generous bottom clearance so list items never get hidden behind floating Mini-Player + Bottom Nav
     val contentBottomPadding = if (hasMiniPlayer) 168.dp else 96.dp
     val libraryFabBottomPadding = if (hasMiniPlayer) 164.dp else 88.dp
@@ -92,18 +155,25 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
         menuPlaylistIdForRemoval = removablePlaylistId
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(YtmColors.Black),
     ) {
+        val screenHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+
+        val miniPlayerDragState = rememberDraggableState { delta ->
+            val next = (playerExpandProgress.value - delta / screenHeightPx).coerceIn(0f, 1f)
+            coroutineScope.launch { playerExpandProgress.snapTo(next) }
+        }
+
         // Primary tab content
         when (state.navigation.activeTab) {
             AppTab.HOME -> {
                 HomeScreen(
                     homeState = state.home,
                     recentTracks = state.library.recentTracks,
-                    currentTrackId = state.currentTrack?.id,
+                    currentTrackId = currentTrack?.id,
                     albumColors = state.albumColors,
                     bottomContentPadding = contentBottomPadding,
                     onSelectMood = viewModel::selectMood,
@@ -123,6 +193,23 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                         viewModel.playCollection(tracks, index, label, openPlayer = false)
                     },
                     onTrackMoreClick = { track -> openTrackMenu(track, null) },
+                    onAlbumClick = { album ->
+                        viewModel.openCollection(
+                            browseId = album.browseId,
+                            isAlbumHint = true,
+                            title = album.title,
+                            subtitle = album.subtitle,
+                            thumbnailUrl = album.thumbnailUrl,
+                        )
+                    },
+                    onArtistClick = { artist ->
+                        viewModel.openArtist(
+                            browseId = artist.browseId,
+                            name = artist.name,
+                            subtitle = artist.subtitle,
+                            thumbnailUrl = artist.thumbnailUrl,
+                        )
+                    },
                     onRefresh = viewModel::refreshHomeFeed,
                     onOpenSearch = { viewModel.selectTab(AppTab.SEARCH) },
                 )
@@ -132,7 +219,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 SearchScreen(
                     searchState = state.search,
                     recentTracks = state.library.recentTracks,
-                    currentTrackId = state.currentTrack?.id,
+                    currentTrackId = currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     onQueryChange = viewModel::onQueryChange,
                     onSubmitSearch = viewModel::submitSearch,
@@ -182,7 +269,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 LibraryScreen(
                     libraryState = state.library,
                     quickPicks = state.home.quickPicks,
-                    currentTrackId = state.currentTrack?.id,
+                    currentTrackId = currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     fabBottomPadding = libraryFabBottomPadding,
                     onSelectFilter = viewModel::selectLibraryFilter,
@@ -266,7 +353,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     subtitle = liveSubtitle,
                     coverUrl = liveCoverUrl,
                     tracks = liveTracks,
-                    currentTrackId = state.currentTrack?.id,
+                    currentTrackId = currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     onBack = viewModel::popDetail,
                     onDeletePlaylist = if (activeDetail.isCustomPlaylist) {
@@ -289,7 +376,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 val artistDisplayName = activeDetail.details?.name ?: activeDetail.previewName
                 ArtistDetailScreen(
                     page = activeDetail,
-                    currentTrackId = state.currentTrack?.id,
+                    currentTrackId = currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     onBack = viewModel::popDetail,
                     onRetry = viewModel::retryActiveDetail,
@@ -349,7 +436,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     isLoading = activeDetail.isLoading,
                     errorMessage = activeDetail.errorMessage,
                     isSaved = isSaved,
-                    currentTrackId = state.currentTrack?.id,
+                    currentTrackId = currentTrack?.id,
                     bottomContentPadding = contentBottomPadding,
                     onBack = viewModel::popDetail,
                     onRetry = viewModel::retryActiveDetail,
@@ -377,28 +464,43 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
             null -> Unit
         }
 
-        // Floating Mini-Player + Pure AMOLED Bottom Navigation Bar pinned at bottom
+        // Floating Mini-Player (swipe UP expands smoothly to Full Now Playing) + Bottom Navigation Bar
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.BottomCenter),
+                .align(Alignment.BottomCenter)
+                .graphicsLayer {
+                    alpha = (1f - playerExpandProgress.value * 1.4f).coerceIn(0f, 1f)
+                },
         ) {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            )
-
-            val track = state.currentTrack
-            if (track != null) {
+            if (currentTrack != null) {
                 MiniPlayerBar(
-                    track = track,
+                    track = currentTrack,
                     albumColors = state.albumColors,
                     isPlaying = state.playback.isPlaying,
                     isLoading = state.queue.isResolving || state.playback.isBuffering,
                     positionMs = state.playback.positionMs,
                     durationMs = state.playback.durationMs,
-                    onExpand = viewModel::openNowPlaying,
+                    onExpand = { viewModel.setPlayerExpanded(true) },
                     onTogglePlayPause = viewModel::togglePlayPause,
+                    modifier = Modifier.draggable(
+                        state = miniPlayerDragState,
+                        orientation = Orientation.Vertical,
+                        onDragStopped = { velocity ->
+                            val shouldExpand = velocity < -550f ||
+                                (velocity <= 300f && playerExpandProgress.value > 0.16f)
+                            val target = if (shouldExpand) 1f else 0f
+                            val normVelocity = (-velocity / screenHeightPx).coerceIn(-6f, 6f)
+                            viewModel.setPlayerExpanded(shouldExpand)
+                            coroutineScope.launch {
+                                playerExpandProgress.animateTo(
+                                    targetValue = target,
+                                    initialVelocity = normVelocity,
+                                    animationSpec = PlayerSheetSpring,
+                                )
+                            }
+                        },
+                    ),
                 )
             }
 
@@ -408,72 +510,60 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
             )
         }
 
-        // Full-Screen Now Playing & Queue overlay
-        val currentTrack = state.currentTrack
-        val overlay = state.navigation.nowPlayingOverlay
-        AnimatedVisibility(
-            visible = currentTrack != null &&
-                (overlay == NowPlayingOverlay.PLAYER || overlay == NowPlayingOverlay.QUEUE),
-            enter = slideInVertically(initialOffsetY = { it / 3 }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it / 3 }) + fadeOut(),
-        ) {
-            if (currentTrack != null) {
-                NowPlayingScreen(
-                    track = currentTrack,
-                    queue = state.queue,
-                    albumColors = state.albumColors,
-                    isPlaying = state.playback.isPlaying,
-                    isLoading = state.queue.isResolving || state.playback.isBuffering,
-                    positionMs = state.playback.positionMs,
-                    durationMs = state.playback.durationMs,
-                    repeatOneEnabled = state.playback.repeatOneEnabled,
-                    isLiked = state.isCurrentTrackLiked,
-                    hasLyrics = state.lyrics.activeSource?.lines?.isNotEmpty() == true,
-                    showQueueOverlay = overlay == NowPlayingOverlay.QUEUE,
-                    onDismiss = viewModel::closeNowPlaying,
-                    onOpenQueue = viewModel::openQueueOverlay,
-                    onCloseQueue = viewModel::returnToPlayerFromSubOverlay,
-                    onOpenLyrics = viewModel::openKaraokeLyrics,
-                    onToggleLike = viewModel::toggleLikeCurrentTrack,
-                    onSaveToPlaylist = { playlistPickerTrack = currentTrack },
-                    onOpenTrackMenu = { openTrackMenu(currentTrack, null) },
-                    onTogglePlayPause = viewModel::togglePlayPause,
-                    onSeekTo = viewModel::seekTo,
-                    onSkipPrevious = viewModel::skipToPrevious,
-                    onSkipNext = viewModel::skipToNext,
-                    onShuffleQueue = viewModel::shuffleQueue,
-                    onToggleRepeatOne = viewModel::toggleRepeatOne,
-                    onSelectQueueIndex = viewModel::playQueueIndex,
-                )
-            }
+        // Unified Gesture-Driven Full-Screen Now Playing + Up Next / 3-Layer Karaoke Lyrics Sheet
+        if (currentTrack != null && (isPlayerOverlayVisible || state.navigation.isPlayerExpanded)) {
+            NowPlayingScreen(
+                track = currentTrack,
+                queue = state.queue,
+                albumColors = state.albumColors,
+                lyricsState = state.lyrics,
+                isPlaying = state.playback.isPlaying,
+                isLoading = state.queue.isResolving || state.playback.isBuffering,
+                positionMs = state.playback.positionMs,
+                durationMs = state.playback.durationMs,
+                repeatOneEnabled = state.playback.repeatOneEnabled,
+                isLiked = state.isCurrentTrackLiked,
+                hasLyrics = state.lyrics.activeSource?.lines?.isNotEmpty() == true,
+                isDrawerExpandedState = state.navigation.isDrawerExpanded,
+                drawerTab = state.navigation.drawerTab,
+                playerExpandProgress = playerExpandProgress,
+                drawerExpandProgress = drawerExpandProgress,
+                onPlayerSettled = viewModel::setPlayerExpanded,
+                onDrawerSettled = { expanded -> viewModel.setDrawerExpanded(expanded) },
+                onDrawerTabChanged = viewModel::setDrawerTab,
+                onOpenDrawerTab = { tab -> viewModel.setDrawerExpanded(true, tab = tab) },
+                onKaraokeVisibleChanged = viewModel::setKaraokePollingActive,
+                onSelectLyricsProvider = viewModel::selectLyricsProvider,
+                onDismiss = { viewModel.setPlayerExpanded(false) },
+                onToggleLike = viewModel::toggleLikeCurrentTrack,
+                onSaveToPlaylist = { playlistPickerTrack = currentTrack },
+                onOpenTrackMenu = { openTrackMenu(currentTrack, null) },
+                onTogglePlayPause = viewModel::togglePlayPause,
+                onSeekTo = viewModel::seekTo,
+                onSkipPrevious = viewModel::skipToPrevious,
+                onSkipNext = viewModel::skipToNext,
+                onShuffleQueue = viewModel::shuffleQueue,
+                onToggleRepeatOne = viewModel::toggleRepeatOne,
+                onSelectQueueIndex = viewModel::playQueueIndex,
+            )
         }
 
-        // Full-Screen Apple Music / Better Lyrics Karaoke Lyrics overlay
-        AnimatedVisibility(
-            visible = currentTrack != null && overlay == NowPlayingOverlay.LYRICS,
-            enter = slideInVertically(initialOffsetY = { it / 4 }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it / 4 }) + fadeOut(),
-        ) {
-            if (currentTrack != null) {
-                KaraokeLyricsScreen(
-                    track = currentTrack,
-                    albumColors = state.albumColors,
-                    lyricsState = state.lyrics,
-                    isPlaying = state.playback.isPlaying,
-                    isLoadingPlayback = state.queue.isResolving || state.playback.isBuffering,
-                    positionMs = state.playback.positionMs,
-                    durationMs = state.playback.durationMs,
-                    hasPrevious = state.queue.hasPrevious,
-                    hasNext = state.queue.hasNext,
-                    onBackToPlayer = viewModel::returnToPlayerFromSubOverlay,
-                    onSelectProvider = viewModel::selectLyricsProvider,
-                    onSeekTo = viewModel::seekTo,
-                    onTogglePlayPause = viewModel::togglePlayPause,
-                    onSkipPrevious = viewModel::skipToPrevious,
-                    onSkipNext = viewModel::skipToNext,
-                )
-            }
-        }
+        // Top-level SnackbarHost so feedback toasts remain visible even above Now Playing
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    start = 12.dp,
+                    end = 12.dp,
+                    bottom = when {
+                        state.navigation.isPlayerExpanded -> 88.dp
+                        hasMiniPlayer -> 140.dp
+                        else -> 68.dp
+                    },
+                ),
+        )
     }
 
     // Track Action Bottom Sheet (`⋮` menu)

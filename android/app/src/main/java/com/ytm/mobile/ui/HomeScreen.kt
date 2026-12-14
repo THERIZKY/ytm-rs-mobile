@@ -1,6 +1,11 @@
 package com.ytm.mobile.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -31,17 +36,21 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -53,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ytm.mobile.R
+import com.ytm.mobile.ffi.FfiAlbumItem
+import com.ytm.mobile.ffi.FfiArtistItem
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
@@ -66,6 +77,7 @@ private val HomeMoodChips = listOf(
     "Focus",
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     homeState: HomeUiState,
@@ -78,6 +90,8 @@ fun HomeScreen(
     onSingleTrackClick: (FfiTrack) -> Unit,
     onPlayCollection: (List<FfiTrack>, Int, String) -> Unit,
     onTrackMoreClick: (FfiTrack) -> Unit,
+    onAlbumClick: (FfiAlbumItem) -> Unit,
+    onArtistClick: (FfiArtistItem) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
     modifier: Modifier = Modifier,
@@ -93,20 +107,36 @@ fun HomeScreen(
         label = "homeAmbientTop",
     )
 
-    val speedDialPool = remember(recentTracks, homeState.quickPicks) {
+    val speedDialPool = remember(homeState.speedDialTracks, recentTracks, homeState.quickPicks) {
         val seen = HashSet<String>()
         buildList {
+            homeState.speedDialTracks.forEach { if (seen.add(it.id)) add(it) }
             recentTracks.forEach { if (seen.add(it.id)) add(it) }
             homeState.quickPicks.forEach { if (seen.add(it.id)) add(it) }
         }
     }
 
-    val replayMixTracks = remember(recentTracks, homeState.quickPicks) {
-        if (recentTracks.size >= 4) recentTracks else speedDialPool
+    val replayMixTracks = remember(homeState.speedDialTracks, recentTracks, speedDialPool) {
+        when {
+            homeState.speedDialTracks.size >= 4 -> homeState.speedDialTracks
+            recentTracks.size >= 4 -> recentTracks
+            else -> speedDialPool
+        }
     }
 
     val sectionTitle = homeState.selectedMood?.let { "$it Mix" }
         ?: stringResource(R.string.quick_picks)
+    val fallbackPersonalizedTitle = stringResource(R.string.mixed_for_you)
+
+    val hasSimilarSection = homeState.similarTracks.isNotEmpty() ||
+        homeState.similarAlbums.isNotEmpty() ||
+        homeState.similarArtists.isNotEmpty()
+    val visibleQuickPicks = remember(homeState.quickPicks, hasSimilarSection) {
+        if (hasSimilarSection) homeState.quickPicks.take(10) else homeState.quickPicks
+    }
+
+    val showInitialSkeleton = (homeState.isLoading || homeState.isRefreshing) && homeState.quickPicks.isEmpty()
+    val pullRefreshState = rememberPullToRefreshState()
 
     Box(
         modifier = modifier
@@ -127,204 +157,419 @@ fun HomeScreen(
                 ),
         )
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(bottom = bottomContentPadding),
-        ) {
-            // Top bar: YTM Music logo + bell, sparkle, avatar
-            item(key = "top_bar") {
-                Row(
+        PullToRefreshBox(
+            isRefreshing = homeState.isRefreshing,
+            onRefresh = onRefresh,
+            state = pullRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefreshState,
+                    isRefreshing = homeState.isRefreshing,
+                    containerColor = YtmColors.SurfaceElevated,
+                    color = YtmColors.White,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    YtmMusicLogo()
-                    Spacer(modifier = Modifier.weight(1f))
-                    IconButton(onClick = onRefresh) {
-                        Icon(
-                            imageVector = Icons.Outlined.Notifications,
-                            contentDescription = null,
-                            tint = YtmColors.White,
-                            modifier = Modifier.size(23.dp),
-                        )
-                    }
-                    IconButton(onClick = onOpenSearch) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = YtmColors.White,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    YtmProfileAvatar()
-                }
-            }
-
-            // Mood filter chips strip
-            item(key = "mood_chips") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(HomeMoodChips) { mood ->
-                        YtmFilterChip(
-                            label = mood,
-                            selected = homeState.selectedMood == mood,
-                            translucent = true,
-                            onClick = { onSelectMood(mood) },
-                        )
-                    }
-                }
-            }
-
-            // 3x3 Speed Dial Grid (Card 0 = Replay Mix with crisp white border; song tiles start Radio Auto-Mix)
-            if (speedDialPool.isNotEmpty()) {
-                item(key = "speed_dial_grid") {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    SpeedDialGrid(
-                        tracks = speedDialPool,
-                        replayMixTracks = replayMixTracks,
-                        onOpenReplayMix = { onOpenReplayMix(replayMixTracks) },
-                        onTrackClick = { track -> onSingleTrackClick(track) },
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    // Subtle pagination dots matching MAINPAGE.jpg
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding(),
+                )
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+                contentPadding = PaddingValues(bottom = bottomContentPadding),
+            ) {
+                // Top bar: YTM Music logo + bell, sparkle, avatar
+                item(key = "top_bar") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(YtmColors.White),
-                        )
+                        YtmMusicLogo()
+                        Spacer(modifier = Modifier.weight(1f))
+                        IconButton(onClick = onRefresh) {
+                            Icon(
+                                imageVector = Icons.Outlined.Notifications,
+                                contentDescription = null,
+                                tint = YtmColors.White,
+                                modifier = Modifier.size(23.dp),
+                            )
+                        }
+                        IconButton(onClick = onOpenSearch) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = YtmColors.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                         Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF555555)),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF555555)),
-                        )
+                        YtmProfileAvatar()
                     }
-                    Spacer(modifier = Modifier.height(22.dp))
                 }
-            }
 
-            // Quick Picks / Mood Mix header + "Play all" pill
-            item(key = "quick_picks_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = sectionTitle,
-                        color = YtmColors.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (homeState.quickPicks.isNotEmpty()) {
-                        Surface(
-                            onClick = {
+                // Mood filter chips strip
+                item(key = "mood_chips") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(HomeMoodChips) { mood ->
+                            YtmFilterChip(
+                                label = mood,
+                                selected = homeState.selectedMood == mood,
+                                translucent = true,
+                                onClick = { onSelectMood(mood) },
+                            )
+                        }
+                    }
+                }
+
+                if (showInitialSkeleton) {
+                    item(key = "home_skeleton") {
+                        HomeLoadingSkeleton(showSpeedDialSkeleton = speedDialPool.isEmpty())
+                    }
+                }
+
+                // 3x3 Speed Dial Grid (Card 0 = Replay Mix with crisp white border; song tiles start Radio Auto-Mix)
+                if (speedDialPool.isNotEmpty()) {
+                    item(key = "speed_dial_grid") {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        SpeedDialGrid(
+                            tracks = speedDialPool,
+                            replayMixTracks = replayMixTracks,
+                            onOpenReplayMix = { onOpenReplayMix(replayMixTracks) },
+                            onTrackClick = { track -> onSingleTrackClick(track) },
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        // Subtle pagination dots matching MAINPAGE.jpg
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(YtmColors.White),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF555555)),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF555555)),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(22.dp))
+                    }
+                }
+
+                // Quick Picks / Mood Mix header + "Play all" pill
+                if (!showInitialSkeleton) {
+                    item(key = "quick_picks_header") {
+                        HomeSectionHeader(
+                            title = sectionTitle,
+                            actionLabel = if (homeState.quickPicks.isNotEmpty()) {
+                                stringResource(R.string.play_all)
+                            } else {
+                                null
+                            },
+                            onActionClick = {
                                 onPlayCollection(
                                     homeState.quickPicks,
                                     0,
                                     "Playing from $sectionTitle",
                                 )
                             },
-                            shape = RoundedCornerShape(50),
-                            color = Color.Transparent,
-                            border = BorderStroke(1.dp, YtmColors.BorderSubtle),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.play_all),
-                                color = YtmColors.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
+                when {
+                    showInitialSkeleton -> Unit
+
+                    homeState.errorMessage != null && homeState.quickPicks.isEmpty() -> {
+                        item(key = "error") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = homeState.errorMessage,
+                                    color = YtmColors.TextSecondary,
+                                    fontSize = 14.sp,
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Surface(
+                                    onClick = onRefresh,
+                                    shape = RoundedCornerShape(50),
+                                    color = YtmColors.White,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.retry),
+                                        color = YtmColors.Black,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        itemsIndexed(
+                            items = visibleQuickPicks,
+                            key = { index, track -> "pick_${index}_${track.id}" },
+                        ) { _, track ->
+                            YtmTrackRow(
+                                track = track,
+                                isPlayingTrack = track.id == currentTrackId,
+                                onClick = { onSingleTrackClick(track) },
+                                onMoreClick = { onTrackMoreClick(track) },
+                            )
+                        }
+                    }
+                }
+
+                // Personalized "Similar to [Favorite Artist]" / "Mixed for you" section
+                if (!showInitialSkeleton && hasSimilarSection) {
+                    val personalizedTitle = homeState.similarSectionTitle
+                        ?.takeIf { it.isNotBlank() }
+                        ?: fallbackPersonalizedTitle
+
+                    item(key = "similar_section_header") {
+                        Spacer(modifier = Modifier.height(22.dp))
+                        HomeSectionHeader(
+                            title = personalizedTitle,
+                            actionLabel = if (homeState.similarTracks.isNotEmpty()) {
+                                stringResource(R.string.play_all)
+                            } else {
+                                null
+                            },
+                            onActionClick = {
+                                onPlayCollection(
+                                    homeState.similarTracks,
+                                    0,
+                                    "Playing from $personalizedTitle",
+                                )
+                            },
+                        )
+                    }
+
+                    if (homeState.similarAlbums.isNotEmpty()) {
+                        item(key = "similar_albums_row") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = homeState.similarAlbums,
+                                    key = { idx, album -> "home_album_${idx}_${album.browseId}" },
+                                ) { _, album ->
+                                    MediaSquareCarouselCard(
+                                        title = album.title,
+                                        subtitle = album.subtitle,
+                                        thumbnailUrl = album.thumbnailUrl,
+                                        onClick = { onAlbumClick(album) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (homeState.similarTracks.isNotEmpty()) {
+                        itemsIndexed(
+                            items = homeState.similarTracks,
+                            key = { idx, track -> "sim_${idx}_${track.id}" },
+                        ) { _, track ->
+                            YtmTrackRow(
+                                track = track,
+                                isPlayingTrack = track.id == currentTrackId,
+                                onClick = { onSingleTrackClick(track) },
+                                onMoreClick = { onTrackMoreClick(track) },
+                            )
+                        }
+                    }
+
+                    if (homeState.similarArtists.isNotEmpty()) {
+                        item(key = "similar_artists_header") {
+                            Spacer(modifier = Modifier.height(18.dp))
+                            HomeSectionHeader(
+                                title = "Artists for you",
+                                actionLabel = null,
+                                onActionClick = {},
+                            )
+                        }
+                        item(key = "similar_artists_row") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = homeState.similarArtists,
+                                    key = { idx, artist -> "home_artist_${idx}_${artist.browseId}" },
+                                ) { _, artist ->
+                                    ArtistCarouselCard(
+                                        artist = artist,
+                                        onClick = { onArtistClick(artist) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeSectionHeader(
+    title: String,
+    actionLabel: String?,
+    onActionClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            color = YtmColors.White,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!actionLabel.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(12.dp))
+            Surface(
+                onClick = onActionClick,
+                shape = RoundedCornerShape(50),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, YtmColors.BorderSubtle),
+            ) {
+                Text(
+                    text = actionLabel,
+                    color = YtmColors.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeLoadingSkeleton(showSpeedDialSkeleton: Boolean) {
+    val transition = rememberInfiniteTransition(label = "homeShimmer")
+    val shimmerOffset by transition.animateFloat(
+        initialValue = -350f,
+        targetValue = 1100f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "homeShimmerOffset",
+    )
+    val brush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF141414),
+            Color(0xFF262626),
+            Color(0xFF141414),
+        ),
+        start = Offset(shimmerOffset, 0f),
+        end = Offset(shimmerOffset + 320f, 120f),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        if (showSpeedDialSkeleton) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(brush),
                             )
                         }
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(26.dp))
+        }
 
-            when {
-                homeState.isLoading && homeState.quickPicks.isEmpty() -> {
-                    item(key = "loading") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 48.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = YtmColors.White,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(28.dp),
-                            )
-                        }
-                    }
-                }
+        // Section header skeleton bar
+        Box(
+            modifier = Modifier
+                .width(148.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(brush),
+        )
+        Spacer(modifier = Modifier.height(14.dp))
 
-                homeState.errorMessage != null && homeState.quickPicks.isEmpty() -> {
-                    item(key = "error") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = homeState.errorMessage,
-                                color = YtmColors.TextSecondary,
-                                fontSize = 14.sp,
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Surface(
-                                onClick = onRefresh,
-                                shape = RoundedCornerShape(50),
-                                color = YtmColors.White,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.retry),
-                                    color = YtmColors.Black,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                else -> {
-                    itemsIndexed(
-                        items = homeState.quickPicks,
-                        key = { index, track -> "pick_${index}_${track.id}" },
-                    ) { _, track ->
-                        YtmTrackRow(
-                            track = track,
-                            isPlayingTrack = track.id == currentTrackId,
-                            onClick = { onSingleTrackClick(track) },
-                            onMoreClick = { onTrackMoreClick(track) },
-                        )
-                    }
+        // 6 track row skeletons
+        repeat(6) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(brush),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.72f)
+                            .height(15.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(brush),
+                    )
+                    Spacer(modifier = Modifier.height(7.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.46f)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(brush),
+                    )
                 }
             }
         }

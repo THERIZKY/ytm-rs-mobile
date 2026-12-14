@@ -12,8 +12,10 @@
     <string name="speed_dial">Speed dial</string>
     <string name="replay_mix">Replay Mix</string>
     <string name="quick_picks">Quick picks</string>
+    <string name="mixed_for_you">Mixed for you</string>
     <string name="play_all">Play all</string>
     <string name="mix_subtitle">Made for you • Updated locally</string>
+    <string name="translating_lyrics">Translating…</string>
 
     <!-- Search -->
     <string name="search_placeholder">Type to search</string>
