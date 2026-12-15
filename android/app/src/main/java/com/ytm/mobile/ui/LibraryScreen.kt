@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
@@ -41,31 +40,44 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ytm.mobile.R
 import com.ytm.mobile.data.SavedCollection
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.YtmColors
 
-private val LibraryFilterChips = listOf(
-    "Playlists",
-    "Downloads",
-    "Songs",
-    "Albums",
-    "Artists",
+private data class LibraryChipOption(
+    val id: String,
+    val localeKey: String,
 )
 
+private val LibraryFilterChips = listOf(
+    LibraryChipOption("Playlists", "nav-playlists"),
+    LibraryChipOption("Downloads", "settings-downloads"),
+    LibraryChipOption("Songs", "nav-songs"),
+    LibraryChipOption("Albums", "nav-albums"),
+    LibraryChipOption("Artists", "nav-artists"),
+)
+
+private val LikedGradientBrush = Brush.linearGradient(
+    colors = listOf(Color(0xFF4F28E8), Color(0xFFA135E8), Color(0xFFEB4680)),
+)
+
+private val DownloadsGradientBrush = Brush.linearGradient(
+    colors = listOf(Color(0xFF14533C), Color(0xFF1E7E5B), Color(0xFF289F74)),
+)
+
+@Immutable
 private data class LibraryItemModel(
     val id: String,
     val title: String,
@@ -78,14 +90,6 @@ private data class LibraryItemModel(
     val onClick: () -> Unit,
 )
 
-/**
- * Pixel-accurate YouTube Music Library screen matching RefrensiDesign/COLECTION.jpg:
- * - Pinned Liked Songs always at top
- * - Persistent user-created custom playlists
- * - Saved remote Albums & Playlists from YouTube Music
- * - Recently Played & Artists extracted from local playback/likes
- * - Floating white `+ New` pill FAB to create local playlists cleanly.
- */
 @Composable
 fun LibraryScreen(
     libraryState: LibraryUiState,
@@ -107,11 +111,13 @@ fun LibraryScreen(
     onNewPlaylistClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val strings = appStrings()
     val replayPool = remember(libraryState.recentTracks, quickPicks) {
         if (libraryState.recentTracks.isNotEmpty()) libraryState.recentTracks else quickPicks
     }
 
     val libraryItems = remember(
+        strings,
         libraryState.likedTracks,
         libraryState.customPlaylists,
         libraryState.savedCollections,
@@ -120,19 +126,21 @@ fun LibraryScreen(
         replayPool,
     ) {
         buildList {
+            val likedTitle = strings.get("nav-liked-songs")
             val likedCount = libraryState.likedTracks.size
+            val likedSub = "${strings.get("mobile-auto-playlist")} • ${strings.plural("status-songs", likedCount)}"
             add(
                 LibraryItemModel(
                     id = "liked_songs",
-                    title = "Liked Songs",
-                    subtitle = if (likedCount == 1) "Auto playlist • 1 song" else "Auto playlist • $likedCount songs",
+                    title = likedTitle,
+                    subtitle = likedSub,
                     category = "Playlists",
                     isPinnedLiked = true,
                     onClick = {
                         onOpenMix(
                             "liked_songs",
-                            "Liked Songs",
-                            if (likedCount == 1) "Auto playlist • 1 song" else "Auto playlist • $likedCount songs",
+                            likedTitle,
+                            likedSub,
                             libraryState.likedTracks.firstOrNull()?.thumbnailUrl,
                             libraryState.likedTracks,
                             false,
@@ -142,18 +150,19 @@ fun LibraryScreen(
             )
 
             // Offline Downloads collection card with live song count & storage size
+            val dlTitle = strings.get("settings-downloads")
             val dlTracks = downloadsState.tracks.map { it.track }
             val dlCount = dlTracks.size
             val dlSizeLabel = formatByteSize(downloadsState.totalSizeBytes)
-            val dlSubtitle = when (dlCount) {
-                0 -> "Offline songs • 0.0 MB"
-                1 -> "1 song • $dlSizeLabel"
-                else -> "$dlCount songs • $dlSizeLabel"
+            val dlSubtitle = if (dlCount == 0) {
+                "${strings.get("mobile-offline-songs")} • 0.0 MB"
+            } else {
+                "${strings.plural("status-songs", dlCount)} • $dlSizeLabel"
             }
             add(
                 LibraryItemModel(
                     id = "downloads",
-                    title = "Downloads",
+                    title = dlTitle,
                     subtitle = dlSubtitle,
                     category = "Playlists",
                     imageUrl = dlTracks.firstOrNull()?.thumbnailUrl,
@@ -161,7 +170,7 @@ fun LibraryScreen(
                     onClick = {
                         onOpenMix(
                             "downloads",
-                            "Downloads",
+                            dlTitle,
                             dlSubtitle,
                             dlTracks.firstOrNull()?.thumbnailUrl,
                             dlTracks,
@@ -173,8 +182,7 @@ fun LibraryScreen(
 
             // User-created custom local playlists
             libraryState.customPlaylists.forEach { playlist ->
-                val count = playlist.tracks.size
-                val sub = if (count == 1) "Playlist • 1 song" else "Playlist • $count songs"
+                val sub = "${strings.get("mobile-playlist")} • ${strings.plural("status-songs", playlist.tracks.size)}"
                 add(
                     LibraryItemModel(
                         id = playlist.id,
@@ -202,7 +210,9 @@ fun LibraryScreen(
                     LibraryItemModel(
                         id = "saved_${saved.browseId}",
                         title = saved.title,
-                        subtitle = saved.subtitle.ifBlank { if (saved.isAlbum) "Album" else "Playlist" },
+                        subtitle = saved.subtitle.ifBlank {
+                            strings.get(if (saved.isAlbum) "ui-album" else "mobile-playlist")
+                        },
                         category = if (saved.isAlbum) "Albums" else "Playlists",
                         imageUrl = saved.thumbnailUrl,
                         onClick = { onOpenRemoteCollection(saved) },
@@ -212,20 +222,22 @@ fun LibraryScreen(
 
             // Recently Played auto-collection
             if (libraryState.recentTracks.isNotEmpty()) {
+                val recentTitle = strings.get("ui-recently-played")
                 val recentCount = libraryState.recentTracks.size
-                val sub = if (recentCount == 1) "Auto playlist • 1 song" else "Auto playlist • $recentCount songs"
+                val sub = "${strings.get("mobile-auto-playlist")} • ${strings.plural("status-songs", recentCount)}"
+                val detailSub = "${strings.get("mobile-played-on-device")} • ${strings.plural("status-songs", recentCount)}"
                 add(
                     LibraryItemModel(
                         id = "recently_played",
-                        title = "Recently Played",
+                        title = recentTitle,
                         subtitle = sub,
                         category = "Playlists",
                         imageUrl = libraryState.recentTracks.firstOrNull()?.thumbnailUrl,
                         onClick = {
                             onOpenMix(
                                 "recently_played",
-                                "Recently Played",
-                                "Played on this device • $recentCount songs",
+                                recentTitle,
+                                detailSub,
                                 libraryState.recentTracks.firstOrNull()?.thumbnailUrl,
                                 libraryState.recentTracks,
                                 false,
@@ -235,7 +247,8 @@ fun LibraryScreen(
                 )
             }
 
-            // Dynamically extracted artists from liked & recent tracks (circular avatars)
+            // Dynamically extracted artists from liked & recent tracks
+            val artistLabel = strings.get("ui-artist")
             val artistEntries = (libraryState.likedTracks + libraryState.recentTracks)
                 .mapNotNull { track ->
                     val artist = track.artists.firstOrNull()
@@ -250,7 +263,7 @@ fun LibraryScreen(
                     LibraryItemModel(
                         id = "artist_$artist",
                         title = artist,
-                        subtitle = "Artist",
+                        subtitle = artistLabel,
                         category = "Artists",
                         imageUrl = thumb,
                         isArtist = true,
@@ -275,9 +288,7 @@ fun LibraryScreen(
         if (filter == null || filter.equals("Songs", ignoreCase = true) || filter.equals("Downloads", ignoreCase = true)) {
             libraryItems
         } else {
-            libraryItems.filter { item ->
-                item.category.equals(filter, ignoreCase = true)
-            }
+            libraryItems.filter { item -> item.category.equals(filter, ignoreCase = true) }
         }
     }
 
@@ -291,8 +302,7 @@ fun LibraryScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomContentPadding),
         ) {
-            // Top bar matching COLECTION.jpg
-            item(key = "library_top_bar") {
+            item(key = "library_top_bar", contentType = "library_top_bar") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -301,7 +311,7 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.library_title),
+                        text = tr("nav-library"),
                         color = YtmColors.White,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
@@ -310,10 +320,12 @@ fun LibraryScreen(
                     IconButton(
                         onClick = {
                             val recentCount = libraryState.recentTracks.size
+                            val recentTitle = strings.get("ui-recently-played")
+                            val detailSub = "${strings.get("mobile-played-on-device")} • ${strings.plural("status-songs", recentCount)}"
                             onOpenMix(
                                 "recently_played",
-                                "Recently Played",
-                                "Played on this device • $recentCount songs",
+                                recentTitle,
+                                detailSub,
                                 libraryState.recentTracks.firstOrNull()?.thumbnailUrl,
                                 libraryState.recentTracks,
                                 false,
@@ -322,7 +334,7 @@ fun LibraryScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.History,
-                            contentDescription = stringResource(R.string.recently_played),
+                            contentDescription = tr("ui-recently-played"),
                             tint = YtmColors.White,
                             modifier = Modifier.size(23.dp),
                         )
@@ -330,7 +342,7 @@ fun LibraryScreen(
                     IconButton(onClick = onOpenSearch) {
                         Icon(
                             imageVector = Icons.Rounded.Search,
-                            contentDescription = stringResource(R.string.nav_search),
+                            contentDescription = tr("settings-search"),
                             tint = YtmColors.White,
                             modifier = Modifier.size(23.dp),
                         )
@@ -338,7 +350,7 @@ fun LibraryScreen(
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = stringResource(R.string.settings_title),
+                            contentDescription = tr("settings-title"),
                             tint = YtmColors.White,
                             modifier = Modifier.size(22.dp),
                         )
@@ -348,24 +360,26 @@ fun LibraryScreen(
                 }
             }
 
-            // Filter chips row: Playlists, Songs, Albums, Artists
-            item(key = "library_chips") {
+            item(key = "library_chips", contentType = "library_chips_row") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(LibraryFilterChips) { chip ->
+                    items(
+                        items = LibraryFilterChips,
+                        key = { chip -> "lib_chip_${chip.id}" },
+                        contentType = { "filter_chip" },
+                    ) { chip ->
                         YtmFilterChip(
-                            label = chip,
-                            selected = libraryState.selectedFilter == chip,
-                            onClick = { onSelectFilter(chip) },
+                            label = tr(chip.localeKey),
+                            selected = libraryState.selectedFilter == chip.id,
+                            onClick = { onSelectFilter(chip.id) },
                         )
                     }
                 }
             }
 
-            // Sort row + List/Grid toggle
-            item(key = "sort_bar") {
+            item(key = "sort_bar", contentType = "sort_bar") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -379,12 +393,10 @@ fun LibraryScreen(
                         Text(
                             text = when {
                                 isDownloadsFilter -> {
-                                    val count = downloadsState.tracks.size
-                                    val countText = if (count == 1) "1 song" else "$count songs"
-                                    "$countText • ${formatByteSize(downloadsState.totalSizeBytes)}"
+                                    "${trPlural("status-songs", downloadsState.tracks.size)} • ${formatByteSize(downloadsState.totalSizeBytes)}"
                                 }
-                                isSongsFilter -> stringResource(R.string.liked_songs)
-                                else -> stringResource(R.string.recent_activity)
+                                isSongsFilter -> tr("nav-liked-songs")
+                                else -> tr("mobile-recent-activity")
                             },
                             color = YtmColors.White,
                             fontSize = 14.sp,
@@ -401,10 +413,11 @@ fun LibraryScreen(
                         }
                     }
                     if (isDownloadsFilter && downloadsState.tracks.isNotEmpty()) {
+                        val dlSourceLabel = tr("mobile-playing-from", "source" to tr("settings-downloads"))
                         Surface(
                             onClick = {
                                 val tracks = downloadsState.tracks.map { it.track }
-                                onPlayCollection(tracks, 0, "Playing from Downloads", false)
+                                onPlayCollection(tracks, 0, dlSourceLabel, false)
                             },
                             shape = RoundedCornerShape(50),
                             color = Color.Transparent,
@@ -412,7 +425,7 @@ fun LibraryScreen(
                             modifier = Modifier.padding(end = 8.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.play_all),
+                                text = tr("mobile-play-all"),
                                 color = YtmColors.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -439,7 +452,7 @@ fun LibraryScreen(
             if (isDownloadsFilter) {
                 val downloadedTracks = downloadsState.tracks.map { it.track }
                 if (downloadedTracks.isEmpty()) {
-                    item(key = "empty_downloads") {
+                    item(key = "empty_downloads", contentType = "empty_state") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -454,29 +467,31 @@ fun LibraryScreen(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "No downloaded songs yet",
+                                text = tr("mobile-no-downloaded-songs"),
                                 color = YtmColors.White,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Download songs from Now Playing or any track menu to play offline.",
+                                text = tr("mobile-no-downloaded-songs-hint"),
                                 color = YtmColors.TextSecondary,
                                 fontSize = 13.sp,
                             )
                         }
                     }
                 } else {
+                    val dlLabel = strings.get("mobile-playing-from", "source" to strings.get("settings-downloads"))
                     itemsIndexed(
                         items = downloadedTracks,
                         key = { idx, track -> "lib_dl_${idx}_${track.id}" },
+                        contentType = { _, _ -> "track_row" },
                     ) { index, track ->
                         YtmTrackRow(
                             track = track,
                             isPlayingTrack = track.id == currentTrackId,
                             isDownloaded = true,
-                            onClick = { onPlayCollection(downloadedTracks, index, "Playing from Downloads", false) },
+                            onClick = { onPlayCollection(downloadedTracks, index, dlLabel, false) },
                             onMoreClick = { onTrackMoreClick(track) },
                         )
                     }
@@ -488,7 +503,7 @@ fun LibraryScreen(
                     libraryState.recentTracks
                 }
                 if (songPool.isEmpty()) {
-                    item(key = "empty_songs") {
+                    item(key = "empty_songs", contentType = "empty_state") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -496,28 +511,30 @@ fun LibraryScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
-                                text = "No liked songs yet",
+                                text = tr("mobile-no-liked-songs"),
                                 color = YtmColors.White,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Tap Like on any song to save it here.",
+                                text = tr("mobile-no-liked-songs-hint"),
                                 color = YtmColors.TextSecondary,
                                 fontSize = 13.sp,
                             )
                         }
                     }
                 } else {
-                    val label = if (libraryState.likedTracks.isNotEmpty()) {
-                        "Playing from Liked Songs"
+                    val sourceName = if (libraryState.likedTracks.isNotEmpty()) {
+                        strings.get("nav-liked-songs")
                     } else {
-                        "Playing from Recently Played"
+                        strings.get("ui-recently-played")
                     }
+                    val label = strings.get("mobile-playing-from", "source" to sourceName)
                     itemsIndexed(
                         items = songPool,
                         key = { idx, track -> "lib_song_${idx}_${track.id}" },
+                        contentType = { _, _ -> "track_row" },
                     ) { index, track ->
                         YtmTrackRow(
                             track = track,
@@ -530,7 +547,11 @@ fun LibraryScreen(
                     }
                 }
             } else if (filteredItems.isEmpty()) {
-                item(key = "empty_filter") {
+                item(key = "empty_filter", contentType = "empty_state") {
+                    val localizedCategory = LibraryFilterChips
+                        .firstOrNull { it.id == libraryState.selectedFilter }
+                        ?.let { tr(it.localeKey).lowercase() }
+                        ?: tr("nav-library").lowercase()
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -538,14 +559,14 @@ fun LibraryScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "No ${libraryState.selectedFilter?.lowercase() ?: "items"} saved yet",
+                            text = tr("mobile-no-saved-items", "category" to localizedCategory),
                             color = YtmColors.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Saved albums, playlists, and artists appear here.",
+                            text = tr("mobile-no-saved-items-hint"),
                             color = YtmColors.TextSecondary,
                             fontSize = 13.sp,
                         )
@@ -553,7 +574,11 @@ fun LibraryScreen(
                 }
             } else if (libraryState.isGridView) {
                 val chunked = filteredItems.chunked(2)
-                items(chunked.size, key = { rowIdx -> "grid_row_$rowIdx" }) { rowIdx ->
+                items(
+                    count = chunked.size,
+                    key = { rowIdx -> "grid_row_${chunked[rowIdx].joinToString("_") { it.id }}" },
+                    contentType = { "library_grid_row" },
+                ) { rowIdx ->
                     val rowItems = chunked[rowIdx]
                     Row(
                         modifier = Modifier
@@ -573,13 +598,16 @@ fun LibraryScreen(
                     }
                 }
             } else {
-                items(filteredItems, key = { it.id }) { item ->
+                items(
+                    items = filteredItems,
+                    key = { it.id },
+                    contentType = { "library_list_row" },
+                ) { item ->
                     LibraryListRow(item = item)
                 }
             }
         }
 
-        // Pure white "+ New" pill FAB floating cleanly above the Mini-Player (matching COLECTION.jpg)
         Surface(
             onClick = onNewPlaylistClick,
             modifier = Modifier
@@ -602,7 +630,7 @@ fun LibraryScreen(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = stringResource(R.string.new_playlist),
+                    text = tr("mobile-new-short"),
                     color = YtmColors.Black,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -670,7 +698,7 @@ private fun LibraryListRow(item: LibraryItemModel) {
 
         Icon(
             imageVector = Icons.Rounded.MoreVert,
-            contentDescription = stringResource(R.string.more_options),
+            contentDescription = tr("ui-more-options"),
             tint = YtmColors.TextSecondary,
             modifier = Modifier
                 .padding(start = 8.dp)
@@ -693,11 +721,7 @@ private fun LibraryGridCard(
                     .fillMaxWidth()
                     .aspectRatio(1f)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(Color(0xFF5328E0), Color(0xFFA734E6), Color(0xFFEA457B)),
-                        ),
-                    ),
+                    .background(LikedGradientBrush),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -713,11 +737,7 @@ private fun LibraryGridCard(
                     .fillMaxWidth()
                     .aspectRatio(1f)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(Color(0xFF14533C), Color(0xFF1E7E5B), Color(0xFF289F74)),
-                        ),
-                    ),
+                    .background(DownloadsGradientBrush),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -774,15 +794,7 @@ private fun LikedMusicThumbnail(
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF4F28E8),
-                        Color(0xFFA135E8),
-                        Color(0xFFEB4680),
-                    ),
-                ),
-            ),
+            .background(LikedGradientBrush),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -803,15 +815,7 @@ private fun DownloadsCollectionThumbnail(
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF14533C),
-                        Color(0xFF1E7E5B),
-                        Color(0xFF289F74),
-                    ),
-                ),
-            ),
+            .background(DownloadsGradientBrush),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

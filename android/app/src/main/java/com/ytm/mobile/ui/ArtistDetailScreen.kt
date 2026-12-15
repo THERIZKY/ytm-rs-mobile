@@ -47,7 +47,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,12 +54,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.ytm.mobile.R
 import com.ytm.mobile.ffi.FfiAlbumItem
 import com.ytm.mobile.ffi.FfiArtistItem
 import com.ytm.mobile.ffi.FfiPlaylistItem
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.YtmColors
+
+private val ArtistHeroScrimBrush = Brush.verticalGradient(
+    0f to Color(0x88000000),
+    0.30f to Color(0x14000000),
+    0.64f to Color(0xB8030303),
+    1f to YtmColors.Black,
+)
 
 /**
  * Pixel-accurate YouTube Music Mobile Artist / Group profile screen matching RefrensiDesign/GROUPS.jpg:
@@ -73,6 +78,8 @@ import com.ytm.mobile.ui.theme.YtmColors
 fun ArtistDetailScreen(
     page: DetailPage.Artist,
     currentTrackId: String?,
+    downloadedIds: Set<String> = emptySet(),
+    downloadProgressById: Map<String, Float> = emptyMap(),
     bottomContentPadding: Dp,
     onBack: () -> Unit,
     onRetry: () -> Unit,
@@ -101,7 +108,8 @@ fun ArtistDetailScreen(
             contentPadding = PaddingValues(bottom = bottomContentPadding),
         ) {
             // Hero artist banner matching RefrensiDesign/GROUPS.jpg
-            item(key = "artist_hero") {
+            item(key = "artist_hero", contentType = "artist_hero") {
+                val heroRequest = rememberSizedImageRequest(heroImageUrl, targetSizePx = 900, crossfadeMs = 150)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -119,9 +127,9 @@ fun ArtistDetailScreen(
                             tint = YtmColors.TextMuted,
                             modifier = Modifier.size(72.dp),
                         )
-                        if (!heroImageUrl.isNullOrBlank()) {
+                        if (heroRequest != null) {
                             AsyncImage(
-                                model = heroImageUrl,
+                                model = heroRequest,
                                 contentDescription = displayName,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -133,14 +141,7 @@ fun ArtistDetailScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to Color(0x88000000),
-                                    0.30f to Color(0x14000000),
-                                    0.64f to Color(0xB8030303),
-                                    1f to YtmColors.Black,
-                                ),
-                            ),
+                            .background(ArtistHeroScrimBrush),
                     )
 
                     // Transparent overlay top bar
@@ -155,7 +156,7 @@ fun ArtistDetailScreen(
                         IconButton(onClick = onBack) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
+                                contentDescription = tr("nav-back"),
                                 tint = YtmColors.White,
                             )
                         }
@@ -169,7 +170,7 @@ fun ArtistDetailScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = stringResource(R.string.shuffle),
+                                contentDescription = tr("ui-shuffle"),
                                 tint = YtmColors.White,
                             )
                         }
@@ -183,7 +184,7 @@ fun ArtistDetailScreen(
                         IconButton(onClick = {}) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = stringResource(R.string.more_options),
+                                contentDescription = tr("ui-more-options"),
                                 tint = YtmColors.White,
                             )
                         }
@@ -220,7 +221,7 @@ fun ArtistDetailScreen(
             }
 
             // Action row matching GROUPS.jpg: Subscribers/Shuffle pill on left + Radio & 56dp white Play circle on right
-            item(key = "artist_actions") {
+            item(key = "artist_actions", contentType = "artist_actions") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -228,8 +229,8 @@ fun ArtistDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val leftLabel = details?.subscribersText?.let { subs ->
-                        "${stringResource(R.string.subscribers)} • $subs"
-                    } ?: stringResource(R.string.shuffle)
+                        "${tr("mobile-subscribers-label")} • $subs"
+                    } ?: tr("ui-shuffle")
 
                     Surface(
                         onClick = {
@@ -271,7 +272,7 @@ fun ArtistDetailScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Radio,
-                            contentDescription = stringResource(R.string.radio),
+                            contentDescription = tr("ui-radio"),
                             tint = if (topSongs.isNotEmpty()) YtmColors.White else YtmColors.TextMuted,
                             modifier = Modifier.size(25.dp),
                         )
@@ -291,7 +292,7 @@ fun ArtistDetailScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.play),
+                            contentDescription = tr("ui-play"),
                             tint = YtmColors.Black,
                             modifier = Modifier.size(32.dp),
                         )
@@ -301,7 +302,7 @@ fun ArtistDetailScreen(
 
             when {
                 page.isLoading && details == null -> {
-                    item(key = "artist_loading") {
+                    item(key = "artist_loading", contentType = "loading") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -318,7 +319,7 @@ fun ArtistDetailScreen(
                 }
 
                 page.errorMessage != null && details == null -> {
-                    item(key = "artist_error") {
+                    item(key = "artist_error", contentType = "error") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -338,7 +339,7 @@ fun ArtistDetailScreen(
                                 color = YtmColors.White,
                             ) {
                                 Text(
-                                    text = stringResource(R.string.retry),
+                                    text = tr("ui-try-again"),
                                     color = YtmColors.Black,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -352,7 +353,7 @@ fun ArtistDetailScreen(
                 details != null -> {
                     // 1. Top Songs section (matching GROUPS.jpg "Lagu teratas" + "Putar semua" + ">")
                     if (details.topSongs.isNotEmpty()) {
-                        item(key = "top_songs_header") {
+                        item(key = "top_songs_header", contentType = "section_header") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -360,7 +361,7 @@ fun ArtistDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = stringResource(R.string.artist_top_songs),
+                                    text = tr("nav-top-songs"),
                                     color = YtmColors.White,
                                     fontSize = 21.sp,
                                     fontWeight = FontWeight.Bold,
@@ -373,7 +374,7 @@ fun ArtistDetailScreen(
                                     border = BorderStroke(1.dp, YtmColors.BorderSubtle),
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.play_all),
+                                        text = tr("mobile-play-all"),
                                         color = YtmColors.White,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
@@ -393,10 +394,13 @@ fun ArtistDetailScreen(
                         itemsIndexed(
                             items = details.topSongs,
                             key = { index, track -> "artist_song_${index}_${track.id}" },
+                            contentType = { _, _ -> "track_row" },
                         ) { index, track ->
                             YtmTrackRow(
                                 track = track,
                                 isPlayingTrack = track.id == currentTrackId,
+                                isDownloaded = track.id in downloadedIds,
+                                downloadProgress = downloadProgressById[track.id],
                                 onClick = { onPlayTracks(details.topSongs, index) },
                                 onMoreClick = { onTrackMoreClick(track) },
                             )
@@ -405,10 +409,10 @@ fun ArtistDetailScreen(
 
                     // 2. Albums & Singles horizontal carousel
                     if (details.albums.isNotEmpty()) {
-                        item(key = "artist_albums_header") {
-                            SearchSectionHeader(title = stringResource(R.string.artist_albums))
+                        item(key = "artist_albums_header", contentType = "section_header") {
+                            SearchSectionHeader(title = tr("nav-albums-singles"))
                         }
-                        item(key = "artist_albums_row") {
+                        item(key = "artist_albums_row", contentType = "carousel_shelf") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -416,6 +420,7 @@ fun ArtistDetailScreen(
                                 items(
                                     items = details.albums,
                                     key = { "artist_alb_${it.browseId}" },
+                                    contentType = { "album_card" },
                                 ) { album ->
                                     MediaSquareCarouselCard(
                                         title = album.title,
@@ -431,10 +436,10 @@ fun ArtistDetailScreen(
 
                     // 3. Playlists horizontal carousel
                     if (details.playlists.isNotEmpty()) {
-                        item(key = "artist_playlists_header") {
-                            SearchSectionHeader(title = stringResource(R.string.artist_playlists))
+                        item(key = "artist_playlists_header", contentType = "section_header") {
+                            SearchSectionHeader(title = tr("nav-playlists"))
                         }
-                        item(key = "artist_playlists_row") {
+                        item(key = "artist_playlists_row", contentType = "carousel_shelf") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -442,6 +447,7 @@ fun ArtistDetailScreen(
                                 items(
                                     items = details.playlists,
                                     key = { "artist_pl_${it.browseId}" },
+                                    contentType = { "playlist_card" },
                                 ) { playlist ->
                                     MediaSquareCarouselCard(
                                         title = playlist.title,
@@ -457,10 +463,10 @@ fun ArtistDetailScreen(
 
                     // 4. Similar artists circular carousel
                     if (details.similarArtists.isNotEmpty()) {
-                        item(key = "artist_similar_header") {
-                            SearchSectionHeader(title = stringResource(R.string.artist_similar))
+                        item(key = "artist_similar_header", contentType = "section_header") {
+                            SearchSectionHeader(title = tr("nav-similar-artists"))
                         }
-                        item(key = "artist_similar_row") {
+                        item(key = "artist_similar_row", contentType = "carousel_shelf") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -468,6 +474,7 @@ fun ArtistDetailScreen(
                                 items(
                                     items = details.similarArtists,
                                     key = { "artist_sim_${it.browseId}" },
+                                    contentType = { "artist_card" },
                                 ) { similar ->
                                     ArtistCarouselCard(
                                         artist = similar,
@@ -482,8 +489,8 @@ fun ArtistDetailScreen(
                     // 5. About / artist description card
                     val description = details.description?.trim().orEmpty()
                     if (description.isNotEmpty()) {
-                        item(key = "artist_about") {
-                            SearchSectionHeader(title = stringResource(R.string.artist_about))
+                        item(key = "artist_about", contentType = "about_card") {
+                            SearchSectionHeader(title = tr("mobile-about"))
                             Surface(
                                 onClick = { expandDescription = !expandDescription },
                                 modifier = Modifier

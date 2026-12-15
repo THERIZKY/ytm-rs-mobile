@@ -1,5 +1,6 @@
 package com.ytm.mobile.playback
 
+import androidx.compose.runtime.Immutable
 import com.ytm.mobile.ffi.FfiStreamInfo
 import com.ytm.mobile.ffi.FfiTrack
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ object PlaybackCommands {
     const val ACTION_SYNC_EQUALIZER = "com.ytm.mobile.action.SYNC_EQUALIZER"
 }
 
+@Immutable
 data class QueueState(
     val queueGeneration: Long = 0L,
     val tracks: List<FfiTrack> = emptyList(),

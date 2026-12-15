@@ -43,7 +43,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,9 +50,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.ytm.mobile.R
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.YtmColors
+
+private val CollectionHeroScrimBrush = Brush.verticalGradient(
+    0f to Color(0x88000000),
+    0.28f to Color(0x18000000),
+    0.62f to Color(0xB8030303),
+    1f to YtmColors.Black,
+)
 
 /**
  * Full-bleed Album, Playlist, or Local Mix detail screen matching RefrensiDesign/MIX.jpg.
@@ -92,7 +97,8 @@ fun CollectionDetailScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomContentPadding),
         ) {
-            item(key = "hero_header") {
+            item(key = "hero_header", contentType = "hero_header") {
+                val heroRequest = rememberSizedImageRequest(coverUrl, targetSizePx = 768, crossfadeMs = 150)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -111,9 +117,9 @@ fun CollectionDetailScreen(
                             tint = YtmColors.TextMuted,
                             modifier = Modifier.size(72.dp),
                         )
-                        if (!coverUrl.isNullOrBlank()) {
+                        if (heroRequest != null) {
                             AsyncImage(
-                                model = coverUrl,
+                                model = heroRequest,
                                 contentDescription = title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -125,14 +131,7 @@ fun CollectionDetailScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to Color(0x88000000),
-                                    0.28f to Color(0x18000000),
-                                    0.62f to Color(0xB8030303),
-                                    1f to YtmColors.Black,
-                                ),
-                            ),
+                            .background(CollectionHeroScrimBrush),
                     )
 
                     // Top navigation bar
@@ -147,58 +146,16 @@ fun CollectionDetailScreen(
                         IconButton(onClick = onBack) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
+                                contentDescription = tr("nav-back"),
                                 tint = YtmColors.White,
                             )
                         }
-                        if (onDownloadAll != null && tracks.isNotEmpty()) {
-                        val allDownloaded = tracks.all { it.id in downloadedIds }
-                        val anyDownloading = tracks.any { it.id in downloadProgressById }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Surface(
-                            onClick = onDownloadAll,
-                            shape = CircleShape,
-                            color = if (allDownloaded) YtmColors.White else YtmColors.SurfaceChip,
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                when {
-                                    anyDownloading -> {
-                                        CircularProgressIndicator(
-                                            color = YtmColors.White,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(19.dp),
-                                        )
-                                    }
-
-                                    allDownloaded -> {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DownloadDone,
-                                            contentDescription = stringResource(R.string.downloaded),
-                                            tint = YtmColors.Black,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-
-                                    else -> {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Download,
-                                            contentDescription = stringResource(R.string.download_all),
-                                            tint = YtmColors.White,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
+                        Spacer(modifier = Modifier.weight(1f))
                         if (onDeletePlaylist != null) {
                             IconButton(onClick = onDeletePlaylist) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = stringResource(R.string.delete_playlist),
+                                    contentDescription = tr("dialog-delete-playlist"),
                                     tint = YtmColors.White,
                                 )
                             }
@@ -212,7 +169,7 @@ fun CollectionDetailScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = stringResource(R.string.shuffle),
+                                contentDescription = tr("ui-shuffle"),
                                 tint = YtmColors.White,
                             )
                         }
@@ -226,7 +183,7 @@ fun CollectionDetailScreen(
                         IconButton(onClick = {}) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = stringResource(R.string.more_options),
+                                contentDescription = tr("ui-more-options"),
                                 tint = YtmColors.White,
                             )
                         }
@@ -265,7 +222,7 @@ fun CollectionDetailScreen(
             }
 
             // Action bar matching MIX.jpg: Shuffle + Save-to-Library bookmark circular buttons on left + 56dp white Play All button on right
-            item(key = "action_row") {
+            item(key = "action_row", contentType = "action_row") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -285,7 +242,7 @@ fun CollectionDetailScreen(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = stringResource(R.string.shuffle),
+                                contentDescription = tr("ui-shuffle"),
                                 tint = YtmColors.White,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -303,8 +260,8 @@ fun CollectionDetailScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                                    contentDescription = stringResource(
-                                        if (isSaved) R.string.saved_in_library else R.string.save_to_library,
+                                    contentDescription = tr(
+                                        if (isSaved) "ui-remove-library" else "ui-save-library",
                                     ),
                                     tint = if (isSaved) YtmColors.Black else YtmColors.White,
                                     modifier = Modifier.size(20.dp),
@@ -336,7 +293,7 @@ fun CollectionDetailScreen(
                                     allDownloaded -> {
                                         Icon(
                                             imageVector = Icons.Rounded.DownloadDone,
-                                            contentDescription = stringResource(R.string.downloaded),
+                                            contentDescription = tr("ui-downloaded"),
                                             tint = YtmColors.Black,
                                             modifier = Modifier.size(20.dp),
                                         )
@@ -345,7 +302,7 @@ fun CollectionDetailScreen(
                                     else -> {
                                         Icon(
                                             imageVector = Icons.Rounded.Download,
-                                            contentDescription = stringResource(R.string.download_all),
+                                            contentDescription = tr("mobile-download-all"),
                                             tint = YtmColors.White,
                                             modifier = Modifier.size(20.dp),
                                         )
@@ -370,7 +327,7 @@ fun CollectionDetailScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.play_all),
+                            contentDescription = tr("mobile-play-all"),
                             tint = YtmColors.Black,
                             modifier = Modifier.size(32.dp),
                         )
@@ -393,7 +350,7 @@ fun CollectionDetailScreen(
 
             when {
                 isLoading && tracks.isEmpty() -> {
-                    item(key = "collection_loading") {
+                    item(key = "collection_loading", contentType = "loading") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -410,7 +367,7 @@ fun CollectionDetailScreen(
                 }
 
                 errorMessage != null && tracks.isEmpty() -> {
-                    item(key = "collection_error") {
+                    item(key = "collection_error", contentType = "error") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -431,7 +388,7 @@ fun CollectionDetailScreen(
                                     color = YtmColors.White,
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.retry),
+                                        text = tr("ui-try-again"),
                                         color = YtmColors.Black,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -444,7 +401,7 @@ fun CollectionDetailScreen(
                 }
 
                 tracks.isEmpty() -> {
-                    item(key = "empty_collection") {
+                    item(key = "empty_collection", contentType = "empty_state") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -453,14 +410,14 @@ fun CollectionDetailScreen(
                             verticalArrangement = Arrangement.Center,
                         ) {
                             Text(
-                                text = "No songs here yet",
+                                text = tr("nav-empty"),
                                 color = YtmColors.White,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Play or save songs to fill this collection.",
+                                text = tr("mobile-empty-collection-hint"),
                                 color = YtmColors.TextSecondary,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center,
@@ -473,6 +430,7 @@ fun CollectionDetailScreen(
                     itemsIndexed(
                         items = tracks,
                         key = { index, track -> "col_${index}_${track.id}" },
+                        contentType = { _, _ -> "track_row" },
                     ) { index, track ->
                         YtmTrackRow(
                             track = track,

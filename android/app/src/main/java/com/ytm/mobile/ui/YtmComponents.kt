@@ -29,22 +29,77 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.ytm.mobile.R
+import coil.request.ImageRequest
+import coil.size.Precision
+import com.ytm.mobile.data.AppStrings
+import com.ytm.mobile.data.LocalAppStrings
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.YtmColors
+
+private val AvatarGradientBrush = Brush.linearGradient(
+    colors = listOf(Color(0xFFE05A3A), Color(0xFF9C27B0)),
+)
+
+/**
+ * Current localized string catalog for non-composable lambdas (e.g. building list models).
+ */
+@Composable
+@ReadOnlyComposable
+fun appStrings(): AppStrings = LocalAppStrings.current
+
+/**
+ * Resolves a localized string from root `/locales` Fluent catalogs via [LocalAppStrings].
+ */
+@Composable
+fun tr(key: String, vararg args: Pair<String, Any?>): String =
+    LocalAppStrings.current.get(key, *args)
+
+/**
+ * Resolves a pluralized localized string (`{ $count -> [one] ... *[other] ... }`).
+ */
+@Composable
+fun trPlural(key: String, count: Int, vararg extraArgs: Pair<String, Any?>): String =
+    LocalAppStrings.current.plural(key, count, *extraArgs)
+
+/**
+ * Builds a remembered Coil [ImageRequest] downsampled to [targetSizePx] with hardware bitmaps
+ * enabled so fast 120Hz scrolling never decodes oversized bitmaps in RAM.
+ */
+@Composable
+fun rememberSizedImageRequest(
+    imageUrl: String?,
+    targetSizePx: Int,
+    crossfadeMs: Int = 0,
+): ImageRequest? {
+    if (imageUrl.isNullOrBlank()) return null
+    val context = LocalContext.current
+    return remember(imageUrl, targetSizePx, crossfadeMs) {
+        ImageRequest.Builder(context)
+            .data(imageUrl)
+            .size(targetSizePx)
+            .precision(Precision.INEXACT)
+            .allowHardware(true)
+            .apply {
+                if (crossfadeMs > 0) crossfade(crossfadeMs) else crossfade(false)
+            }
+            .build()
+    }
+}
 
 @Composable
 fun YtmMusicLogo(modifier: Modifier = Modifier) {
@@ -75,7 +130,7 @@ fun YtmMusicLogo(modifier: Modifier = Modifier) {
         }
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-            text = stringResource(R.string.brand_music),
+            text = "Music",
             color = YtmColors.White,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
@@ -90,11 +145,7 @@ fun YtmProfileAvatar(modifier: Modifier = Modifier) {
         modifier = modifier
             .size(28.dp)
             .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFFE05A3A), Color(0xFF9C27B0)),
-                ),
-            ),
+            .background(AvatarGradientBrush),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -120,10 +171,8 @@ fun YtmFilterChip(
         else -> YtmColors.SurfaceChip
     }
     val textColor = if (selected) YtmColors.Black else YtmColors.White
-    val border = if (selected) {
-        null
-    } else {
-        BorderStroke(0.75.dp, Color(0x1FFFFFFF))
+    val border = remember(selected) {
+        if (selected) null else BorderStroke(0.75.dp, Color(0x1FFFFFFF))
     }
 
     Surface(
@@ -158,7 +207,23 @@ fun YtmArtworkBox(
     circular: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val shape = if (circular) CircleShape else RoundedCornerShape(cornerRadius)
+    val shape = remember(circular, cornerRadius) {
+        if (circular) CircleShape else RoundedCornerShape(cornerRadius)
+    }
+    val targetPx = remember(size) {
+        when {
+            size <= 64.dp -> 192
+            size <= 120.dp -> 320
+            size <= 200.dp -> 420
+            else -> 640
+        }
+    }
+    val imageRequest = rememberSizedImageRequest(
+        imageUrl = imageUrl,
+        targetSizePx = targetPx,
+        crossfadeMs = 0,
+    )
+
     Box(
         modifier = modifier
             .size(size)
@@ -172,9 +237,9 @@ fun YtmArtworkBox(
             tint = YtmColors.TextMuted,
             modifier = Modifier.size(size * 0.45f),
         )
-        if (!imageUrl.isNullOrBlank()) {
+        if (imageRequest != null) {
             AsyncImage(
-                model = imageUrl,
+                model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -210,11 +275,14 @@ fun YtmTrackRow(
     onMoreClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val subtitle = buildString {
-        append(track.artistLine.ifBlank { "Unknown artist" })
-        formatDurationSecs(track.durationSecs)?.let { duration ->
-            append(" • ")
-            append(duration)
+    val unknownArtist = tr("mobile-unknown-artist")
+    val subtitle = remember(track.artistLine, track.durationSecs, unknownArtist) {
+        buildString {
+            append(track.artistLine.ifBlank { unknownArtist })
+            formatDurationSecs(track.durationSecs)?.let { duration ->
+                append(" • ")
+                append(duration)
+            }
         }
     }
 
@@ -223,7 +291,12 @@ fun YtmTrackRow(
             .fillMaxWidth()
             .background(highlightBackground)
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = if (onMoreClick != null && trailing == null) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
+            .padding(
+                start = 16.dp,
+                end = if (onMoreClick != null && trailing == null) 4.dp else 16.dp,
+                top = 8.dp,
+                bottom = 8.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         YtmArtworkBox(
@@ -263,7 +336,7 @@ fun YtmTrackRow(
                 } else if (isDownloaded) {
                     Icon(
                         imageVector = Icons.Rounded.DownloadDone,
-                        contentDescription = stringResource(R.string.downloaded),
+                        contentDescription = tr("ui-downloaded"),
                         tint = YtmColors.TextSecondary,
                         modifier = Modifier
                             .padding(end = 5.dp)
@@ -279,7 +352,7 @@ fun YtmTrackRow(
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.explicit_badge),
+                            text = "E",
                             color = Color(0xFFD0D0D0),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -305,7 +378,7 @@ fun YtmTrackRow(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = stringResource(R.string.more_options),
+                    contentDescription = tr("ui-more-options"),
                     tint = YtmColors.TextSecondary,
                     modifier = Modifier.size(20.dp),
                 )
@@ -313,7 +386,7 @@ fun YtmTrackRow(
         } else {
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
-                contentDescription = stringResource(R.string.more_options),
+                contentDescription = tr("ui-more-options"),
                 tint = YtmColors.TextSecondary,
                 modifier = Modifier
                     .padding(start = 8.dp)

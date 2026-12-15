@@ -1,12 +1,12 @@
 package com.ytm.mobile.playback
 
+import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.util.Log
-import androidx.media3.common.C
 
 /**
  * Manages Android native [AudioEffect] pipelines attached to ExoPlayer's `audioSessionId`:
@@ -19,7 +19,7 @@ import androidx.media3.common.C
  * native memory leaks.
  */
 class AudioEffectsController {
-    private var attachedSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+    private var attachedSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE
 
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
@@ -34,7 +34,7 @@ class AudioEffectsController {
     private var eqSavedBassStrength: Int = 0
 
     fun attachToSession(sessionId: Int) {
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        if (sessionId == AudioManager.AUDIO_SESSION_ID_GENERATE || sessionId == 0) return
         if (attachedSessionId == sessionId) {
             publishEqualizerState()
             return
@@ -75,7 +75,7 @@ class AudioEffectsController {
         eqSavedBandLevelsMb = bandLevelsMb
         eqSavedBassStrength = bassBoostStrength.coerceIn(0, 1000)
 
-        if (attachedSessionId != C.AUDIO_SESSION_ID_UNSET && (enabled || equalizer != null || bassBoost != null)) {
+        if (attachedSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE && (enabled || equalizer != null || bassBoost != null)) {
             ensureEqualizerAttached()
             applyEqualizerSettings()
         } else {
@@ -84,7 +84,7 @@ class AudioEffectsController {
     }
 
     fun ensureEqualizerReady() {
-        if (attachedSessionId != C.AUDIO_SESSION_ID_UNSET) {
+        if (attachedSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE) {
             ensureEqualizerAttached()
             applyEqualizerSettings()
         } else {
@@ -94,13 +94,13 @@ class AudioEffectsController {
 
     fun release() {
         releaseAllEffects()
-        attachedSessionId = C.AUDIO_SESSION_ID_UNSET
-        PlaybackRuntimeState.setAudioSessionId(C.AUDIO_SESSION_ID_UNSET)
+        attachedSessionId = AudioManager.AUDIO_SESSION_ID_GENERATE
+        PlaybackRuntimeState.setAudioSessionId(AudioManager.AUDIO_SESSION_ID_GENERATE)
     }
 
     private fun applyNormalization() {
         val sessionId = attachedSessionId
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        if (sessionId == AudioManager.AUDIO_SESSION_ID_GENERATE || sessionId == 0) return
 
         if (!normalizationEnabled) {
             runCatching { dynamicsProcessing?.enabled = false }
@@ -184,7 +184,7 @@ class AudioEffectsController {
 
     private fun ensureEqualizerAttached() {
         val sessionId = attachedSessionId
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        if (sessionId == AudioManager.AUDIO_SESSION_ID_GENERATE || sessionId == 0) return
 
         if (equalizer == null) {
             equalizer = runCatching { Equalizer(0, sessionId) }
@@ -241,7 +241,7 @@ class AudioEffectsController {
             }
             PlaybackRuntimeState.setEqualizer(
                 EqualizerState(
-                    available = attachedSessionId != C.AUDIO_SESSION_ID_UNSET,
+                    available = attachedSessionId != AudioManager.AUDIO_SESSION_ID_GENERATE,
                     enabled = eqEnabled,
                     minBandLevelMb = -1500,
                     maxBandLevelMb = 1500,

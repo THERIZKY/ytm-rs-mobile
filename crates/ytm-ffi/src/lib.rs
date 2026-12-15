@@ -74,6 +74,8 @@ pub struct FfiTrack {
     pub title: String,
     pub artists: Vec<String>,
     pub artist_line: String,
+    /// Browse ID (`UC...`) of the primary clickable artist, if known.
+    pub artist_browse_id: Option<String>,
     pub album: Option<String>,
     pub duration_secs: Option<u32>,
     /// High-resolution square cover URL suitable for Coil / ExoPlayer artwork.
@@ -139,6 +141,7 @@ pub struct FfiPlaylistItem {
 pub struct FfiSearchResults {
     pub top_result: Option<FfiTopResult>,
     pub songs: Vec<FfiTrack>,
+    pub videos: Vec<FfiTrack>,
     pub artists: Vec<FfiArtistItem>,
     pub albums: Vec<FfiAlbumItem>,
     pub playlists: Vec<FfiPlaylistItem>,
@@ -181,6 +184,24 @@ pub struct FfiCollectionDetails {
 pub enum FfiStreamKind {
     Progressive,
     Hls,
+}
+
+/// Preferred audio quality tier when resolving streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiAudioQuality {
+    Low,
+    Normal,
+    High,
+}
+
+impl From<FfiAudioQuality> for innertube::AudioQuality {
+    fn from(value: FfiAudioQuality) -> Self {
+        match value {
+            FfiAudioQuality::Low => Self::Low,
+            FfiAudioQuality::Normal => Self::Normal,
+            FfiAudioQuality::High => Self::High,
+        }
+    }
 }
 
 /// Playable audio stream URL and required HTTP metadata for ExoPlayer.
@@ -340,12 +361,14 @@ fn format_compact_count(n: u64) -> String {
 
 fn to_ffi_track(t: Track) -> FfiTrack {
     let artist_line = t.artist_line();
+    let artist_browse_id = t.first_artist_id().map(str::to_owned);
     let thumbnail_url = pick_square_thumb(&t.thumbs);
     FfiTrack {
         id: t.id,
         title: t.title,
         artists: t.artists.into_iter().map(|a| a.name).collect(),
         artist_line,
+        artist_browse_id,
         album: t.album.map(|a| a.name),
         duration_secs: t.duration,
         thumbnail_url,
@@ -439,6 +462,7 @@ fn to_ffi_search_results(res: AllSearchResults) -> FfiSearchResults {
     FfiSearchResults {
         top_result: res.top_result.map(to_ffi_top_result),
         songs: res.songs.into_iter().map(to_ffi_track).collect(),
+        videos: res.videos.into_iter().map(to_ffi_track).collect(),
         artists: res.artists.into_iter().filter_map(to_ffi_artist_item).collect(),
         albums: res.albums.into_iter().filter_map(to_ffi_album_item).collect(),
         playlists: res.playlists.into_iter().filter_map(to_ffi_playlist_item).collect(),
@@ -628,6 +652,12 @@ impl YtmClient {
         Ok(to_ffi_stream(stream))
     }
 
+    pub fn get_stream_url_with_quality(&self, video_id: String, prefer_hls: bool, quality: FfiAudioQuality) -> Result<FfiStreamInfo, FfiError> {
+        let rt = runtime()?;
+        let stream = rt.block_on(self.inner.resolve_stream_with_quality(&video_id, prefer_hls, quality.into())).map_err(map_error)?;
+        Ok(to_ffi_stream(stream))
+    }
+
     pub fn get_lyrics(&self, video_id: String, title: String, artist: String) -> Result<FfiLyrics, FfiError> {
         self.get_lyrics_detailed(video_id, title, artist, None, None)
     }
@@ -642,6 +672,12 @@ impl YtmClient {
     pub fn get_radio(&self, video_id: String, limit: u32) -> Result<Vec<FfiTrack>, FfiError> {
         let rt = runtime()?;
         let tracks = rt.block_on(self.inner.radio(&video_id, limit as usize)).map_err(map_error)?;
+        Ok(tracks.into_iter().map(to_ffi_track).collect())
+    }
+
+    pub fn get_radio_queue(&self, video_id: String) -> Result<Vec<FfiTrack>, FfiError> {
+        let rt = runtime()?;
+        let tracks = rt.block_on(self.inner.radio_queue(&video_id, 25)).map_err(map_error)?;
         Ok(tracks.into_iter().map(to_ffi_track).collect())
     }
 
@@ -711,6 +747,15 @@ pub fn get_stream_url_with_options(video_id: String, prefer_hls: bool) -> Result
     Ok(to_ffi_stream(stream))
 }
 
+/// Extract a playable stream URL honoring the preferred audio quality tier (`Low`, `Normal`, `High`).
+#[uniffi::export]
+pub fn get_stream_url_with_quality(video_id: String, prefer_hls: bool, quality: FfiAudioQuality) -> Result<FfiStreamInfo, FfiError> {
+    let client = default_client()?;
+    let rt = runtime()?;
+    let stream = rt.block_on(client.resolve_stream_with_quality(&video_id, prefer_hls, quality.into())).map_err(map_error)?;
+    Ok(to_ffi_stream(stream))
+}
+
 /// Fetch synced and plain lyrics for a track.
 #[uniffi::export]
 pub fn get_lyrics(video_id: String, title: String, artist: String) -> Result<FfiLyrics, FfiError> {
@@ -733,6 +778,16 @@ pub fn get_radio(video_id: String, limit: u32) -> Result<Vec<FfiTrack>, FfiError
     let client = default_client()?;
     let rt = runtime()?;
     let tracks = rt.block_on(client.radio(&video_id, limit as usize)).map_err(map_error)?;
+    Ok(tracks.into_iter().map(to_ffi_track).collect())
+}
+
+/// Fetch YouTube Music Auto-Mix / Radio queue seeded from `video_id` (`RDAMVM<video_id>`),
+/// deduplicated and excluding the seed song itself.
+#[uniffi::export]
+pub fn get_radio_queue(video_id: String) -> Result<Vec<FfiTrack>, FfiError> {
+    let client = default_client()?;
+    let rt = runtime()?;
+    let tracks = rt.block_on(client.radio_queue(&video_id, 25)).map_err(map_error)?;
     Ok(tracks.into_iter().map(to_ffi_track).collect())
 }
 
@@ -766,9 +821,36 @@ mod tests {
         assert_eq!(ffi.id, "dQw4w9WgXcQ");
         assert_eq!(ffi.artists, vec!["Rick Astley"]);
         assert_eq!(ffi.artist_line, "Rick Astley");
+        assert_eq!(ffi.artist_browse_id.as_deref(), Some("UC1"));
         assert_eq!(ffi.album.as_deref(), Some("Whenever You Need Somebody"));
         assert_eq!(ffi.duration_secs, Some(213));
         assert_eq!(ffi.thumbnail_url.as_deref(), Some("https://lh3.googleusercontent.com/cover=w544-h544-l90-rj"));
+    }
+
+    #[test]
+    fn maps_search_videos_and_deduplicates_radio_queue() {
+        let search = AllSearchResults {
+            top_result: None,
+            songs: vec![Track { id: "s1".into(), title: "Song".into(), ..Default::default() }],
+            videos: vec![Track { id: "v1".into(), title: "MV".into(), video: true, ..Default::default() }],
+            artists: vec![],
+            albums: vec![],
+            playlists: vec![],
+        };
+        let ffi_search = to_ffi_search_results(search);
+        assert_eq!(ffi_search.songs.len(), 1);
+        assert_eq!(ffi_search.videos.len(), 1);
+        assert_eq!(ffi_search.videos[0].id, "v1");
+
+        let raw_radio = vec![
+            Track { id: "seed".into(), title: "Seed".into(), ..Default::default() },
+            Track { id: "r1".into(), title: "Rec 1".into(), ..Default::default() },
+            Track { id: "r1".into(), title: "Rec 1 dup".into(), ..Default::default() },
+            Track { id: "r2".into(), title: "Rec 2".into(), ..Default::default() },
+        ];
+        let deduped = ytm_core::client::dedup_radio_tracks("seed", raw_radio, 25);
+        let ids: Vec<&str> = deduped.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["r1", "r2"]);
     }
 
     #[test]

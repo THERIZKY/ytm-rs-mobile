@@ -1,6 +1,8 @@
 package com.ytm.mobile.ui
 
 import android.app.Application
+import android.media.AudioManager
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ytm.mobile.data.AppSettings
@@ -34,7 +36,6 @@ import com.ytm.mobile.playback.PlaybackSnapshot
 import com.ytm.mobile.playback.PlayerConnection
 import com.ytm.mobile.playback.QueueState
 import com.ytm.mobile.playback.SleepTimerState
-import androidx.media3.common.C
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.DynamicPaletteExtractor
 import kotlinx.coroutines.CancellationException
@@ -69,7 +70,9 @@ enum class SearchCategoryFilter {
     PLAYLISTS,
 }
 
+@Immutable
 sealed interface DetailPage {
+    @Immutable
     data class LocalMix(
         val id: String,
         val title: String,
@@ -79,6 +82,7 @@ sealed interface DetailPage {
         val isCustomPlaylist: Boolean = false,
     ) : DetailPage
 
+    @Immutable
     data class Artist(
         val browseId: String,
         val previewName: String,
@@ -89,6 +93,7 @@ sealed interface DetailPage {
         val errorMessage: String? = null,
     ) : DetailPage
 
+    @Immutable
     data class Collection(
         val browseId: String,
         val isAlbumHint: Boolean,
@@ -101,6 +106,7 @@ sealed interface DetailPage {
     ) : DetailPage
 }
 
+@Immutable
 data class HomeUiState(
     val selectedMood: String? = null,
     val speedDialTracks: List<FfiTrack> = emptyList(),
@@ -114,6 +120,7 @@ data class HomeUiState(
     val errorMessage: String? = null,
 )
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val isSearching: Boolean = false,
@@ -135,6 +142,7 @@ data class SearchUiState(
         }
 }
 
+@Immutable
 data class LibraryUiState(
     val selectedFilter: String? = null,
     val isGridView: Boolean = false,
@@ -144,6 +152,7 @@ data class LibraryUiState(
     val savedCollections: List<SavedCollection> = emptyList(),
 )
 
+@Immutable
 data class LyricsUiState(
     val trackId: String? = null,
     val isLoading: Boolean = false,
@@ -157,6 +166,7 @@ data class LyricsUiState(
         get() = lyrics?.sources?.getOrNull(selectedSourceIndex) ?: lyrics?.primary
 }
 
+@Immutable
 data class NavigationUiState(
     val activeTab: AppTab = AppTab.HOME,
     val detailStack: List<DetailPage> = emptyList(),
@@ -169,6 +179,7 @@ data class NavigationUiState(
         get() = detailStack.lastOrNull()
 }
 
+@Immutable
 data class DownloadsUiState(
     val tracks: List<DownloadedTrack> = emptyList(),
     val progressById: Map<String, Float> = emptyMap(),
@@ -185,19 +196,22 @@ data class DownloadsUiState(
         if (videoId.isNullOrBlank()) null else progressById[videoId]
 }
 
+@Immutable
 data class StorageStats(
     val streamCacheBytes: Long = 0L,
     val downloadsBytes: Long = 0L,
     val isCalculating: Boolean = false,
 )
 
+@Immutable
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val storage: StorageStats = StorageStats(),
-    val audioSessionId: Int = C.AUDIO_SESSION_ID_UNSET,
+    val audioSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE,
     val equalizer: EqualizerState = EqualizerState(),
 )
 
+@Immutable
 data class MainUiState(
     val navigation: NavigationUiState = NavigationUiState(),
     val home: HomeUiState = HomeUiState(),
@@ -205,7 +219,6 @@ data class MainUiState(
     val library: LibraryUiState = LibraryUiState(),
     val downloads: DownloadsUiState = DownloadsUiState(),
     val settings: SettingsUiState = SettingsUiState(),
-    val sleepTimer: SleepTimerState = SleepTimerState.Off,
     val queue: QueueState = QueueState(),
     val playback: PlaybackSnapshot = PlaybackSnapshot(),
     val lyrics: LyricsUiState = LyricsUiState(),
@@ -323,12 +336,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /** High-frequency playback position isolated from [uiState] to keep scrolling at 60–120 FPS. */
+    val playbackPositionMs: StateFlow<Long> = playerConnection.positionMs
+
+    /** Periodic Sleep Timer countdown isolated from [uiState] so ticks only recompose timer badges. */
+    val sleepTimerState: StateFlow<SleepTimerState> = PlaybackRuntimeState.sleepTimer
+
     private val extrasGroup = combine(
         downloadsCombined,
         settingsCombined,
-        PlaybackRuntimeState.sleepTimer,
-    ) { downloads, settings, sleepTimer ->
-        ExtrasBundle(downloads, settings, sleepTimer)
+    ) { downloads, settings ->
+        ExtrasBundle(downloads, settings)
     }
 
     val uiState: StateFlow<MainUiState> = combine(
@@ -343,7 +361,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             library = content.library,
             downloads = extras.downloads,
             settings = extras.settings,
-            sleepTimer = extras.sleepTimer,
             queue = media.queue,
             playback = media.playback,
             lyrics = media.lyrics,
@@ -406,13 +423,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
      */
     private fun observeQualifiedPlayCounts() {
         viewModelScope.launch {
-            combine(PlaybackQueueStore.state, playerConnection.snapshot) { queue, snapshot ->
-                Triple(queue.queueGeneration, queue.currentTrack, snapshot)
-            }.collect { (generation, track, snapshot) ->
-                if (track == null || !snapshot.isPlaying || snapshot.positionMs < QUALIFIED_PLAY_MS) {
+            combine(
+                PlaybackQueueStore.state,
+                playerConnection.snapshot,
+                playerConnection.positionMs,
+            ) { queue, snapshot, positionMs ->
+                QualifiedPlayTick(queue.queueGeneration, queue.currentTrack, snapshot.isPlaying, positionMs)
+            }.collect { tick ->
+                val track = tick.track
+                if (track == null || !tick.isPlaying || tick.positionMs < QUALIFIED_PLAY_MS) {
                     return@collect
                 }
-                val key = generation to track.id
+                val key = tick.generation to track.id
                 if (qualifiedPlayTrackedFor == key) return@collect
                 qualifiedPlayTrackedFor = key
                 localStorage.recordPlayedTrack(track, incrementPlayCount = true)
@@ -1416,6 +1438,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setAppLanguage(languageCode: String) {
+        viewModelScope.launch {
+            localStorage.setAppLanguage(languageCode)
+        }
+    }
+
     fun syncEqualizer() {
         playerConnection.syncEqualizer()
     }
@@ -1621,7 +1649,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private data class ExtrasBundle(
         val downloads: DownloadsUiState,
         val settings: SettingsUiState,
-        val sleepTimer: SleepTimerState,
+    )
+
+    private data class QualifiedPlayTick(
+        val generation: Long,
+        val track: FfiTrack?,
+        val isPlaying: Boolean,
+        val positionMs: Long,
     )
 
     companion object {

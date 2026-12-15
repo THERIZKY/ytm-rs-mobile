@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +31,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -43,14 +43,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.ytm.mobile.R
+import com.ytm.mobile.data.LocalAppStrings
+import com.ytm.mobile.data.LocalizationManager
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.YtmColors
 import kotlinx.coroutines.launch
@@ -59,6 +60,31 @@ import kotlin.math.abs
 @Composable
 fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val selectedLanguageCode = state.settings.settings.appLanguage
+    var appStrings by remember {
+        mutableStateOf(LocalizationManager.loadInitialSync(context, selectedLanguageCode))
+    }
+    LaunchedEffect(selectedLanguageCode) {
+        if (appStrings.selectedSettingCode != selectedLanguageCode) {
+            appStrings = LocalizationManager.loadStrings(context, selectedLanguageCode)
+        }
+    }
+
+    CompositionLocalProvider(LocalAppStrings provides appStrings) {
+        YtmAppContent(
+            viewModel = viewModel,
+            state = state,
+        )
+    }
+}
+
+@Composable
+private fun YtmAppContent(
+    viewModel: PlayerViewModel,
+    state: MainUiState,
+) {
+    val strings = appStrings()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -189,8 +215,8 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     onOpenReplayMix = { tracks ->
                         viewModel.openLocalMix(
                             id = "replay_mix",
-                            title = "Replay Mix",
-                            subtitle = "Made for you • ${tracks.size} songs",
+                            title = strings.get("mobile-replay-mix"),
+                            subtitle = "${strings.get("mobile-made-for-you")} • ${strings.plural("status-songs", tracks.size)}",
                             coverUrl = tracks.firstOrNull()?.thumbnailUrl,
                             tracks = tracks,
                         )
@@ -232,6 +258,8 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     searchState = state.search,
                     recentTracks = state.library.recentTracks,
                     currentTrackId = currentTrack?.id,
+                    downloadedIds = state.downloads.downloadedIds,
+                    downloadProgressById = state.downloads.progressById,
                     bottomContentPadding = contentBottomPadding,
                     onQueryChange = viewModel::onQueryChange,
                     onSubmitSearch = viewModel::submitSearch,
@@ -336,25 +364,24 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 when {
                     activeDetail.id == "liked_songs" -> {
                         liveTracks = state.library.likedTracks
-                        liveTitle = activeDetail.title
-                        liveSubtitle = if (liveTracks.size == 1) "Auto playlist • 1 song" else "Auto playlist • ${liveTracks.size} songs"
+                        liveTitle = strings.get("nav-liked-songs")
+                        liveSubtitle = "${strings.get("mobile-auto-playlist")} • ${strings.plural("status-songs", liveTracks.size)}"
                         liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
                         removablePlaylistId = null
                     }
 
                     activeDetail.id == "downloads" -> {
                         liveTracks = state.downloads.tracks.map { it.track }
-                        liveTitle = activeDetail.title
-                        val countLabel = if (liveTracks.size == 1) "1 song" else "${liveTracks.size} songs"
-                        liveSubtitle = "$countLabel • ${formatByteSize(state.downloads.totalSizeBytes)}"
+                        liveTitle = strings.get("settings-downloads")
+                        liveSubtitle = "${strings.plural("status-songs", liveTracks.size)} • ${formatByteSize(state.downloads.totalSizeBytes)}"
                         liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
                         removablePlaylistId = null
                     }
 
                     activeDetail.id == "recently_played" -> {
                         liveTracks = state.library.recentTracks
-                        liveTitle = activeDetail.title
-                        liveSubtitle = if (liveTracks.size == 1) "Played on this device • 1 song" else "Played on this device • ${liveTracks.size} songs"
+                        liveTitle = strings.get("ui-recently-played")
+                        liveSubtitle = "${strings.get("mobile-played-on-device")} • ${strings.plural("status-songs", liveTracks.size)}"
                         liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
                         removablePlaylistId = null
                     }
@@ -363,7 +390,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                         val livePlaylist = state.library.customPlaylists.firstOrNull { it.id == activeDetail.id }
                         liveTracks = livePlaylist?.tracks ?: activeDetail.tracks
                         liveTitle = livePlaylist?.name ?: activeDetail.title
-                        liveSubtitle = if (liveTracks.size == 1) "Playlist • 1 song" else "Playlist • ${liveTracks.size} songs"
+                        liveSubtitle = "${strings.get("mobile-playlist")} • ${strings.plural("status-songs", liveTracks.size)}"
                         liveCoverUrl = liveTracks.firstOrNull()?.thumbnailUrl ?: activeDetail.coverUrl
                         removablePlaylistId = activeDetail.id
                     }
@@ -399,9 +426,9 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     },
                     onPlayTracks = { tracks, index ->
                         val sourceLabel = when (activeDetail.id) {
-                            "liked_songs" -> "Playing from Liked Songs"
-                            "downloads" -> "Playing from Downloads"
-                            else -> "Playing from $liveTitle"
+                            "liked_songs" -> strings.get("mobile-playing-from", "source" to strings.get("nav-liked-songs"))
+                            "downloads" -> strings.get("mobile-playing-from", "source" to strings.get("settings-downloads"))
+                            else -> strings.get("mobile-playing-from", "source" to liveTitle)
                         }
                         viewModel.playCollection(
                             tracks = tracks,
@@ -420,6 +447,8 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 ArtistDetailScreen(
                     page = activeDetail,
                     currentTrackId = currentTrack?.id,
+                    downloadedIds = state.downloads.downloadedIds,
+                    downloadProgressById = state.downloads.progressById,
                     bottomContentPadding = contentBottomPadding,
                     onBack = viewModel::popDetail,
                     onRetry = viewModel::retryActiveDetail,
@@ -427,7 +456,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                         viewModel.playCollection(
                             tracks = tracks,
                             startIndex = index,
-                            sourceLabel = "Playing from $artistDisplayName",
+                            sourceLabel = strings.get("mobile-playing-from", "source" to artistDisplayName),
                             openPlayer = false,
                         )
                     },
@@ -499,9 +528,9 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     },
                     onPlayTracks = { tracks, index ->
                         val sourceLabel = if (colIsAlbum) {
-                            "Playing from Album"
+                            strings.get("player-playing-album")
                         } else {
-                            "Playing from Playlist"
+                            strings.get("player-playing-playlist")
                         }
                         viewModel.playCollection(tracks, index, sourceLabel = sourceLabel, openPlayer = false)
                     },
@@ -519,6 +548,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 downloadedCount = state.downloads.tracks.size,
                 bottomContentPadding = contentBottomPadding,
                 onBack = viewModel::closeSettings,
+                onSelectAppLanguage = viewModel::setAppLanguage,
                 onSelectAudioQuality = viewModel::setAudioQuality,
                 onToggleVolumeNormalization = viewModel::setVolumeNormalizationEnabled,
                 onSelectCacheLimitMb = viewModel::setStreamCacheLimitMb,
@@ -545,7 +575,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                     albumColors = state.albumColors,
                     isPlaying = state.playback.isPlaying,
                     isLoading = state.queue.isResolving || state.playback.isBuffering,
-                    positionMs = state.playback.positionMs,
+                    positionMsFlow = viewModel.playbackPositionMs,
                     durationMs = state.playback.durationMs,
                     onExpand = { viewModel.setPlayerExpanded(true) },
                     onTogglePlayPause = viewModel::togglePlayPause,
@@ -585,13 +615,13 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
                 lyricsState = state.lyrics,
                 isPlaying = state.playback.isPlaying,
                 isLoading = state.queue.isResolving || state.playback.isBuffering,
-                positionMs = state.playback.positionMs,
+                positionMsFlow = viewModel.playbackPositionMs,
                 durationMs = state.playback.durationMs,
                 repeatOneEnabled = state.playback.repeatOneEnabled,
                 isLiked = state.isCurrentTrackLiked,
                 isDownloaded = state.isTrackDownloaded(currentTrack.id),
                 downloadProgress = state.downloadProgress(currentTrack.id),
-                sleepTimerState = state.sleepTimer,
+                sleepTimerFlow = viewModel.sleepTimerState,
                 hasLyrics = state.lyrics.activeSource?.lines?.isNotEmpty() == true,
                 isDrawerExpandedState = state.navigation.isDrawerExpanded,
                 drawerTab = state.navigation.drawerTab,
@@ -679,7 +709,7 @@ fun YtmApp(viewModel: PlayerViewModel = viewModel()) {
     // Sleep Timer Bottom Sheet
     if (showSleepTimerSheet) {
         SleepTimerBottomSheet(
-            sleepTimerState = state.sleepTimer,
+            sleepTimerFlow = viewModel.sleepTimerState,
             onDismiss = { showSleepTimerSheet = false },
             onSelectMinutes = viewModel::setSleepTimerMinutes,
             onSelectEndOfTrack = viewModel::setSleepTimerEndOfTrack,
@@ -742,21 +772,21 @@ private fun YtmBottomNavigationBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             YtmBottomNavItem(
-                label = stringResource(R.string.nav_home),
+                label = tr("settings-home"),
                 icon = if (activeTab == AppTab.HOME) Icons.Rounded.Home else Icons.Outlined.Home,
                 selected = activeTab == AppTab.HOME,
                 onClick = { onSelectTab(AppTab.HOME) },
                 modifier = Modifier.weight(1f),
             )
             YtmBottomNavItem(
-                label = stringResource(R.string.nav_search),
+                label = tr("settings-search"),
                 icon = Icons.Rounded.Search,
                 selected = activeTab == AppTab.SEARCH,
                 onClick = { onSelectTab(AppTab.SEARCH) },
                 modifier = Modifier.weight(1f),
             )
             YtmBottomNavItem(
-                label = stringResource(R.string.nav_library),
+                label = tr("nav-library"),
                 icon = if (activeTab == AppTab.LIBRARY) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                 selected = activeTab == AppTab.LIBRARY,
                 onClick = { onSelectTab(AppTab.LIBRARY) },

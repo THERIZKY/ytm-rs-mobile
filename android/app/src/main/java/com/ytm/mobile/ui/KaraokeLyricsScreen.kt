@@ -37,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -57,7 +57,6 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -67,7 +66,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ytm.mobile.R
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ytm.mobile.data.LyricsEnrichment
 import com.ytm.mobile.data.LyricsTranslator
 import com.ytm.mobile.ffi.FfiLyricLine
@@ -76,18 +75,16 @@ import com.ytm.mobile.ffi.FfiLyricsSource
 import com.ytm.mobile.ffi.FfiLyricsSync
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
 /**
- * Apple Music / Better Lyrics style 3-Layer Karaoke Synced Lyrics page designed to embed
- * seamlessly inside the HorizontalPager drawer of NowPlayingScreen:
- * - Soft dynamic ambient gradient derived from the current track's album art Palette
- * - Left-aligned large bold lyrics with left-to-right sweep highlight (WORD or LINE sync)
- * - Automatic 3-layer / 2-layer / 1-layer rendering:
- *     * Non-Latin script (JP/KR/CN/etc.): Original + Romaji/Latin + Indonesian translation
- *     * Foreign Latin script (EN/ES/etc.): Original + Indonesian translation (no duplicate Romaji)
- *     * Indonesian (`id`): Original lyrics only
- * - Smooth fade-in as background translation completes, smooth auto-scroll, tap-to-seek.
+ * Apple Music / Better Lyrics style 3-Layer Karaoke Synced Lyrics page embedded inside the
+ * HorizontalPager drawer of [NowPlayingScreen].
+ *
+ * Performance: [positionMsFlow] is collected ONLY inside [KaraokeLyricsList] and the bottom
+ * seekbar/transport leaf; inactive lyric lines receive constant `0L` so only the single active
+ * singing line recomposes at 30 fps during word/line karaoke sweeps.
  */
 @Composable
 fun KaraokeLyricsContent(
@@ -96,7 +93,7 @@ fun KaraokeLyricsContent(
     isVisible: Boolean,
     isPlaying: Boolean,
     isLoadingPlayback: Boolean,
-    positionMs: Long,
+    positionMsFlow: StateFlow<Long>,
     durationMs: Long,
     hasPrevious: Boolean,
     hasNext: Boolean,
@@ -128,34 +125,35 @@ fun KaraokeLyricsContent(
         label = "karaokeAccent",
     )
 
+    val verticalBgBrush = remember(bgTop, bgMiddle, bgBottom) {
+        Brush.verticalGradient(0f to bgTop, 0.48f to bgMiddle, 1f to bgBottom)
+    }
+    val radialBloomBrush = remember(glowAccent) {
+        Brush.radialGradient(
+            colors = listOf(glowAccent.copy(alpha = 0.14f), Color.Transparent),
+            center = Offset(280f, 320f),
+            radius = 900f,
+        )
+    }
+    val topEdgeFadeBrush = remember(bgTop) {
+        Brush.verticalGradient(colors = listOf(bgTop.copy(alpha = 0.92f), Color.Transparent))
+    }
+    val bottomEdgeFadeBrush = remember(bgBottom) {
+        Brush.verticalGradient(colors = listOf(Color.Transparent, bgBottom.copy(alpha = 0.95f)))
+    }
+
     val sources = lyricsState.lyrics?.sources.orEmpty()
     val activeSource: FfiLyricsSource? = lyricsState.activeSource
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    0f to bgTop,
-                    0.48f to bgMiddle,
-                    1f to bgBottom,
-                ),
-            ),
+            .background(verticalBgBrush),
     ) {
-        // Subtle ambient radial bloom for Apple Music depth
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            glowAccent.copy(alpha = 0.14f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(280f, 320f),
-                        radius = 900f,
-                    ),
-                ),
+                .background(radialBloomBrush),
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -167,7 +165,11 @@ fun KaraokeLyricsContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (sources.size > 1) {
-                        itemsIndexed(sources) { index, source ->
+                        itemsIndexed(
+                            items = sources,
+                            key = { idx, src -> "prov_${idx}_${src.providerKey}" },
+                            contentType = { _, _ -> "lyrics_provider_chip" },
+                        ) { index, source ->
                             val selected = index == lyricsState.selectedSourceIndex
                             Surface(
                                 onClick = { onSelectProvider(index) },
@@ -186,7 +188,7 @@ fun KaraokeLyricsContent(
                     }
 
                     if (lyricsState.isTranslating) {
-                        item(key = "translating_badge") {
+                        item(key = "translating_badge", contentType = "translating_badge") {
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = Color(0x1EFFFFFF),
@@ -202,7 +204,7 @@ fun KaraokeLyricsContent(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = stringResource(R.string.translating_lyrics),
+                                        text = tr("mobile-translating-lyrics"),
                                         color = Color(0xCCFFFFFF),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
@@ -233,7 +235,7 @@ fun KaraokeLyricsContent(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = stringResource(R.string.lyrics_loading),
+                                text = tr("player-loading-lyrics"),
                                 color = Color(0xB3FFFFFF),
                                 fontSize = 14.sp,
                             )
@@ -254,7 +256,7 @@ fun KaraokeLyricsContent(
 
                     activeSource == null || activeSource.lines.isEmpty() -> {
                         Text(
-                            text = stringResource(R.string.lyrics_unavailable),
+                            text = tr("player-no-lyrics"),
                             color = Color(0x99FFFFFF),
                             fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -270,104 +272,116 @@ fun KaraokeLyricsContent(
                             source = activeSource,
                             enrichment = lyricsState.enrichment,
                             isVisible = isVisible,
-                            positionMs = positionMs,
+                            positionMsFlow = positionMsFlow,
                             onSeekTo = onSeekTo,
                         )
                     }
                 }
 
-                // Soft top edge fade into bgTop
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(26.dp)
                         .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(bgTop.copy(alpha = 0.92f), Color.Transparent),
-                            ),
-                        ),
+                        .background(topEdgeFadeBrush),
                 )
 
-                // Soft bottom edge fade into bgBottom
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(42.dp)
                         .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, bgBottom.copy(alpha = 0.95f)),
-                            ),
-                        ),
+                        .background(bottomEdgeFadeBrush),
                 )
             }
 
-            // Compact bottom seekbar & transport controls
-            Column(
+            // Compact bottom seekbar & transport controls (position collected strictly inside leaf)
+            KaraokeBottomTransport(
+                positionMsFlow = positionMsFlow,
+                durationMs = durationMs,
+                isPlaying = isPlaying,
+                isLoadingPlayback = isLoadingPlayback,
+                hasPrevious = hasPrevious,
+                hasNext = hasNext,
+                onSeekTo = onSeekTo,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipPrevious = onSkipPrevious,
+                onSkipNext = onSkipNext,
+            )
+        }
+    }
+}
+
+@Composable
+private fun KaraokeBottomTransport(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    isPlaying: Boolean,
+    isLoadingPlayback: Boolean,
+    hasPrevious: Boolean,
+    hasNext: Boolean,
+    onSeekTo: (Long) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 10.dp),
+    ) {
+        YtmSeekBar(
+            positionMsFlow = positionMsFlow,
+            durationMs = durationMs,
+            onSeekTo = onSeekTo,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SkipPreviousIconButton(
+                hasPrevious = hasPrevious,
+                positionMsFlow = positionMsFlow,
+                iconSizeDp = 32,
+                onClick = onSkipPrevious,
+            )
+
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(YtmColors.White)
+                    .clickable(enabled = !isLoadingPlayback, onClick = onTogglePlayPause),
+                contentAlignment = Alignment.Center,
             ) {
-                YtmSeekBar(
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    onSeekTo = onSeekTo,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(
-                        onClick = onSkipPrevious,
-                        enabled = hasPrevious || positionMs > 3_000L,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = stringResource(R.string.previous_track),
-                            tint = if (hasPrevious || positionMs > 3_000L) YtmColors.White else Color(0x55FFFFFF),
-                            modifier = Modifier.size(32.dp),
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(YtmColors.White)
-                            .clickable(enabled = !isLoadingPlayback, onClick = onTogglePlayPause),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (isLoadingPlayback) {
-                            CircularProgressIndicator(
-                                color = YtmColors.Black,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
-                                tint = YtmColors.Black,
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onSkipNext,
-                        enabled = hasNext,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = stringResource(R.string.next_track),
-                            tint = if (hasNext) YtmColors.White else Color(0x55FFFFFF),
-                            modifier = Modifier.size(32.dp),
-                        )
-                    }
+                if (isLoadingPlayback) {
+                    CircularProgressIndicator(
+                        color = YtmColors.Black,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = tr(if (isPlaying) "ui-pause" else "ui-play"),
+                        tint = YtmColors.Black,
+                        modifier = Modifier.size(30.dp),
+                    )
                 }
+            }
+
+            IconButton(
+                onClick = onSkipNext,
+                enabled = hasNext,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = tr("player-next-song"),
+                    tint = if (hasNext) YtmColors.White else Color(0x55FFFFFF),
+                    modifier = Modifier.size(32.dp),
+                )
             }
         }
     }
@@ -378,14 +392,15 @@ private fun KaraokeLyricsList(
     source: FfiLyricsSource,
     enrichment: LyricsEnrichment?,
     isVisible: Boolean,
-    positionMs: Long,
+    positionMsFlow: StateFlow<Long>,
     onSeekTo: (Long) -> Unit,
 ) {
+    val positionMs by positionMsFlow.collectAsStateWithLifecycle()
     val isSynced = source.sync != FfiLyricsSync.NONE
-    val activeIndex = if (isSynced) {
-        findActiveLyricIndex(source.lines, positionMs)
-    } else {
-        -1
+    val activeIndex by remember(source.providerKey, source.lines, isSynced) {
+        derivedStateOf {
+            if (isSynced) findActiveLyricIndex(source.lines, positionMs) else -1
+        }
     }
 
     val sourceHasNonLatin = remember(source.providerKey, source.lines) {
@@ -421,14 +436,18 @@ private fun KaraokeLyricsList(
         itemsIndexed(
             items = source.lines,
             key = { index, line -> "${source.providerKey}_${index}_${line.startMs}" },
+            contentType = { _, line -> if (line.instrumental) "instrumental" else "lyric_line" },
         ) { index, line ->
+            val isActive = isSynced && index == activeIndex
             val nextStartMs = source.lines.getOrNull(index + 1)?.startMs?.toLong()
+            // Pass live positionMs ONLY to the single active singing line so inactive lines
+            // receive constant 0L and are 100% skipped by Compose during 30 fps karaoke updates!
             KaraokeLyricLineRow(
                 line = line,
                 sync = source.sync,
-                isActive = isSynced && index == activeIndex,
+                isActive = isActive,
                 isPast = isSynced && activeIndex >= 0 && index < activeIndex,
-                positionMs = positionMs,
+                activePositionMs = if (isActive) positionMs else 0L,
                 nextLineStartMs = nextStartMs,
                 isIndonesianSong = isIndonesianSong,
                 enrichedRomaji = enrichment?.romajiByIndex?.get(index),
@@ -443,11 +462,11 @@ private fun KaraokeLyricsList(
         }
 
         if (source.songwriters.isNotEmpty() || source.providerName.isNotBlank()) {
-            item(key = "lyrics_credits") {
+            item(key = "lyrics_credits", contentType = "lyrics_credits") {
                 Column(modifier = Modifier.padding(top = 12.dp)) {
                     if (source.songwriters.isNotEmpty()) {
                         Text(
-                            text = "Songwriters: ${source.songwriters.joinToString(", ")}",
+                            text = tr("mobile-songwriters", "names" to source.songwriters.joinToString(", ")),
                             color = Color(0x66FFFFFF),
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
@@ -456,7 +475,7 @@ private fun KaraokeLyricsList(
                     if (source.providerName.isNotBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Lyrics provided by ${source.providerName}",
+                            text = tr("mobile-lyrics-provider", "provider" to source.providerName),
                             color = Color(0x52FFFFFF),
                             fontSize = 12.sp,
                         )
@@ -473,7 +492,7 @@ private fun KaraokeLyricLineRow(
     sync: FfiLyricsSync,
     isActive: Boolean,
     isPast: Boolean,
-    positionMs: Long,
+    activePositionMs: Long,
     nextLineStartMs: Long?,
     isIndonesianSong: Boolean,
     enrichedRomaji: String?,
@@ -537,7 +556,6 @@ private fun KaraokeLyricLineRow(
     val backgroundParts = remember(line.parts) { line.parts.filter { it.isBackground } }
     val isNonLatinLine = remember(line.text) { LyricsTranslator.containsNonLatinScript(line.text) }
 
-    // Layer 2 (Romaji/Latin): ONLY for non-Latin lines on non-Indonesian songs
     val hasTimedRoman = !isIndonesianSong && isNonLatinLine && line.timedRoman.isNotEmpty()
     val staticRoman = remember(isIndonesianSong, isNonLatinLine, line.romanization, enrichedRomaji, line.text) {
         if (isIndonesianSong || !isNonLatinLine) {
@@ -549,7 +567,6 @@ private fun KaraokeLyricLineRow(
         }
     }
 
-    // Layer 3 (Indonesian translation): ONLY for non-Indonesian songs (3rd line for JP/KR/CN, 2nd line for EN/ES)
     val indonesianLine = remember(isIndonesianSong, line.translations, enrichedIndonesian, hasEnrichment, line.text) {
         if (isIndonesianSong) {
             null
@@ -575,12 +592,11 @@ private fun KaraokeLyricLineRow(
     }
 
     Column(modifier = rowModifier) {
-        // Layer 1: Primary Original Lyric with Apple Music / Better Lyrics left-to-right karaoke sweep
         when {
             sync == FfiLyricsSync.WORD && isActive && mainParts.isNotEmpty() -> {
                 val karaokeText = buildWordSweepAnnotatedString(
                     parts = mainParts,
-                    positionMs = positionMs,
+                    positionMs = activePositionMs,
                     unsungAlpha = 0.35f,
                     sungAlpha = 1f,
                     glowEnabled = true,
@@ -595,7 +611,7 @@ private fun KaraokeLyricLineRow(
             }
 
             sync == FfiLyricsSync.LINE && isActive -> {
-                val progress = ((positionMs - lineStartMs).toFloat() / lineDurationMs.coerceAtLeast(300L))
+                val progress = ((activePositionMs - lineStartMs).toFloat() / lineDurationMs.coerceAtLeast(300L))
                     .coerceIn(0f, 1f)
                 val sweepText = buildLineSweepAnnotatedString(
                     text = line.text,
@@ -613,10 +629,12 @@ private fun KaraokeLyricLineRow(
             }
 
             else -> {
-                val mainText = if (mainParts.isNotEmpty()) {
-                    mainParts.joinToString(separator = "") { it.text }
-                } else {
-                    line.text
+                val mainText = remember(mainParts, line.text) {
+                    if (mainParts.isNotEmpty()) {
+                        mainParts.joinToString(separator = "") { it.text }
+                    } else {
+                        line.text
+                    }
                 }
                 Text(
                     text = mainText,
@@ -629,13 +647,12 @@ private fun KaraokeLyricLineRow(
             }
         }
 
-        // Background vocals (e.g. Better Lyrics TTML `x-bg` agent vocals)
         if (backgroundParts.isNotEmpty()) {
             Spacer(modifier = Modifier.height(4.dp))
             if (sync == FfiLyricsSync.WORD && isActive) {
                 val bgText = buildWordSweepAnnotatedString(
                     parts = backgroundParts,
-                    positionMs = positionMs,
+                    positionMs = activePositionMs,
                     unsungAlpha = 0.26f,
                     sungAlpha = 0.80f,
                     glowEnabled = false,
@@ -648,8 +665,9 @@ private fun KaraokeLyricLineRow(
                     fontStyle = FontStyle.Italic,
                 )
             } else {
+                val bgStatic = remember(backgroundParts) { backgroundParts.joinToString(separator = "") { it.text } }
                 Text(
-                    text = backgroundParts.joinToString(separator = "") { it.text },
+                    text = bgStatic,
                     color = YtmColors.White.copy(alpha = if (isActive) 0.72f else 0.25f),
                     fontSize = 16.sp,
                     lineHeight = 22.sp,
@@ -659,7 +677,6 @@ private fun KaraokeLyricLineRow(
             }
         }
 
-        // Layer 2: Romaji / Latin transliteration (only for non-Latin scripts)
         AnimatedVisibility(
             visible = hasTimedRoman || staticRoman != null,
             enter = fadeIn(tween(260)) + expandVertically(tween(260)),
@@ -670,7 +687,7 @@ private fun KaraokeLyricLineRow(
                 if (hasTimedRoman && isActive) {
                     val romanSweep = buildWordSweepAnnotatedString(
                         parts = line.timedRoman,
-                        positionMs = positionMs,
+                        positionMs = activePositionMs,
                         unsungAlpha = 0.34f,
                         sungAlpha = 0.86f,
                         glowEnabled = false,
@@ -698,7 +715,6 @@ private fun KaraokeLyricLineRow(
             }
         }
 
-        // Layer 3: Indonesian translation (shown for all non-Indonesian songs)
         AnimatedVisibility(
             visible = !indonesianLine.isNullOrBlank(),
             enter = fadeIn(tween(280)) + expandVertically(tween(280)),
@@ -718,10 +734,6 @@ private fun KaraokeLyricLineRow(
     }
 }
 
-/**
- * Builds a character-feathered left-to-right sweep across timed word/syllable parts.
- * Works seamlessly across wrapped multi-line text while giving fluid syllable progression.
- */
 private fun buildWordSweepAnnotatedString(
     parts: List<FfiLyricPart>,
     positionMs: Long,
@@ -730,11 +742,7 @@ private fun buildWordSweepAnnotatedString(
     glowEnabled: Boolean,
 ): AnnotatedString = buildAnnotatedString {
     val activeGlow = if (glowEnabled) {
-        Shadow(
-            color = Color(0x55FFFFFF),
-            offset = Offset.Zero,
-            blurRadius = 12f,
-        )
+        Shadow(color = Color(0x55FFFFFF), offset = Offset.Zero, blurRadius = 12f)
     } else {
         null
     }
@@ -746,22 +754,13 @@ private fun buildWordSweepAnnotatedString(
 
         when {
             rawProgress >= 1f -> {
-                withStyle(
-                    SpanStyle(
-                        color = YtmColors.White.copy(alpha = sungAlpha),
-                        shadow = activeGlow,
-                    ),
-                ) {
+                withStyle(SpanStyle(color = YtmColors.White.copy(alpha = sungAlpha), shadow = activeGlow)) {
                     append(part.text)
                 }
             }
 
             rawProgress <= 0f -> {
-                withStyle(
-                    SpanStyle(
-                        color = YtmColors.White.copy(alpha = unsungAlpha),
-                    ),
-                ) {
+                withStyle(SpanStyle(color = YtmColors.White.copy(alpha = unsungAlpha))) {
                     append(part.text)
                 }
             }
@@ -783,12 +782,7 @@ private fun buildWordSweepAnnotatedString(
                     } else {
                         null
                     }
-                    withStyle(
-                        SpanStyle(
-                            color = YtmColors.White.copy(alpha = alpha),
-                            shadow = charShadow,
-                        ),
-                    ) {
+                    withStyle(SpanStyle(color = YtmColors.White.copy(alpha = alpha), shadow = charShadow)) {
                         append(chars[i])
                     }
                 }
@@ -797,9 +791,6 @@ private fun buildWordSweepAnnotatedString(
     }
 }
 
-/**
- * Smooth left-to-right highlight sweep fallback for line-synced lyrics (e.g. LRCLib / YTM).
- */
 private fun buildLineSweepAnnotatedString(
     text: String,
     progress: Float,
@@ -816,20 +807,11 @@ private fun buildLineSweepAnnotatedString(
         val t = ((cursor - i) / feather).coerceIn(0f, 1f)
         val alpha = unsungAlpha + (sungAlpha - unsungAlpha) * t
         val glow = if (t > 0.6f) {
-            Shadow(
-                color = Color.White.copy(alpha = 0.28f * t),
-                offset = Offset.Zero,
-                blurRadius = 10f * t,
-            )
+            Shadow(color = Color.White.copy(alpha = 0.28f * t), offset = Offset.Zero, blurRadius = 10f * t)
         } else {
             null
         }
-        withStyle(
-            SpanStyle(
-                color = YtmColors.White.copy(alpha = alpha),
-                shadow = glow,
-            ),
-        ) {
+        withStyle(SpanStyle(color = YtmColors.White.copy(alpha = alpha), shadow = glow)) {
             append(text[i])
         }
     }
@@ -840,16 +822,21 @@ private fun InstrumentalPulseDots(
     isActive: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val infinite = rememberInfiniteTransition(label = "instrumentalPulse")
-    val pulse by infinite.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "dotAlpha",
-    )
+    val pulse = if (isActive) {
+        val infinite = rememberInfiniteTransition(label = "instrumentalPulse")
+        val anim by infinite.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "dotAlpha",
+        )
+        anim
+    } else {
+        0.28f
+    }
 
     Row(
         modifier = modifier.padding(vertical = 8.dp),

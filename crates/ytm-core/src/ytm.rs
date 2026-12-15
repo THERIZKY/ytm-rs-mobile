@@ -335,7 +335,7 @@ pub fn parse_top_result(v: &Value) -> Option<TopResult> {
                 let p = part.trim();
                 ends_with_plays(p).then(|| count(p)).flatten()
             });
-            let artists = artist_links(&card["subtitle"]);
+            let artists = fallback_artists_from_runs(&card["subtitle"]);
             let album = runs(&card["subtitle"])
                 .find(|r| page_type(r) == Some("MUSIC_PAGE_TYPE_ALBUM"))
                 .map(|r| Link { name: r["text"].as_str().unwrap_or_default().to_owned(), id: browse_id(r) });
@@ -370,10 +370,18 @@ pub fn parse_top_result(v: &Value) -> Option<TopResult> {
         parts.join(" • ")
     };
 
-    let featured_tracks: Vec<Track> = arr(&card["contents"])
+    let mut featured_tracks: Vec<Track> = arr(&card["contents"])
         .iter()
         .filter_map(|i| list_item(&i["musicResponsiveListItemRenderer"]))
         .collect();
+    if let Target::Artist(artist_id) = &resolved_target {
+        let fallback_artist = Link { name: title.clone(), id: Some(artist_id.clone()) };
+        for track in &mut featured_tracks {
+            if track.artists.is_empty() {
+                track.artists.push(fallback_artist.clone());
+            }
+        }
+    }
 
     Some(TopResult {
         title,
@@ -1274,7 +1282,16 @@ fn parse_artist(v: &Value, id: &str) -> Option<ArtistPage> {
     for s in sections {
         let shelf = &s["musicShelfRenderer"];
         if !shelf.is_null() && page.top.is_empty() {
-            page.top = arr(&shelf["contents"]).iter().filter_map(|i| list_item(&i["musicResponsiveListItemRenderer"])).collect();
+            page.top = arr(&shelf["contents"])
+                .iter()
+                .filter_map(|i| list_item(&i["musicResponsiveListItemRenderer"]))
+                .map(|mut t| {
+                    if t.artists.is_empty() {
+                        t.artists.push(me.clone());
+                    }
+                    t
+                })
+                .collect();
             let ep = if shelf["bottomEndpoint"].is_null() { &shelf["title"]["runs"][0]["navigationEndpoint"] } else { &shelf["bottomEndpoint"] };
             page.top_playlist = ep["browseEndpoint"]["browseId"].as_str().map(|b| b.strip_prefix("VL").unwrap_or(b).to_owned());
             continue;
@@ -1540,6 +1557,7 @@ pub async fn radio(api: &Api, video_id: &str, mix: Option<&str>, auth: bool, lim
     let body = match mix {
         Some(mix) => json!({ "playlistId": mix, "params": "wAEB", "enablePersistentPlaylistPanel": true, "isAudioOnly": true }),
         None => json!({
+            "videoId": video_id,
             "playlistId": format!("RDAMVM{video_id}"),
             "params": "wAEB8gECeAE%3D",
             "enablePersistentPlaylistPanel": true,
@@ -2818,7 +2836,7 @@ fn two_row(r: &Value) -> Option<Card> {
         Target::Song(Track {
             id: video_id.to_owned(),
             title: title.clone(),
-            artists: artist_links(&r["subtitle"]),
+            artists: fallback_artists_from_runs(&r["subtitle"]),
             album: None,
             duration: None,
             thumbs: thumbs.clone(),
@@ -2993,16 +3011,29 @@ fn list_item(r: &Value) -> Option<Track> {
     let (music_video, video) = (music_video(&parts), has_video(&parts));
     for c in 1..cols.len() {
         let column = arr(&col(c)?["runs"]);
+        let mut skipped_kind = false;
         for (i, run) in column.iter().enumerate() {
             let name = run["text"].as_str().unwrap_or_default();
             // Uploads link their artist and album to the account's own pages of them.
             let (kind, id) = (upload_page(run).or_else(|| page_type(run)), browse_id(run));
             if c == 1 && in_artists {
                 match name.trim() {
-                    "•" => in_artists = false,
+                    "•" => {
+                        if skipped_kind && artists.is_empty() {
+                            skipped_kind = false;
+                        } else {
+                            in_artists = false;
+                        }
+                    }
                     _ if joins_names(column, i) => {}
-                    "Song" | "Video" | "Episode" if i == 0 => {}
-                    n if kind.is_none_or(|k| k == "MUSIC_PAGE_TYPE_ARTIST" || k == "MUSIC_PAGE_TYPE_USER_CHANNEL") && !looks_like_duration(n) && !ends_with_plays(n) => {
+                    n if i == 0 && kind.is_none() && is_media_kind_label(n) => {
+                        skipped_kind = true;
+                    }
+                    n if kind.is_none_or(|k| k == "MUSIC_PAGE_TYPE_ARTIST" || k == "MUSIC_PAGE_TYPE_USER_CHANNEL")
+                        && !looks_like_duration(n)
+                        && !looks_like_play_or_view_count(n)
+                        && !is_year(n) =>
+                    {
                         artists.push(Link { name: n.to_owned(), id: id.clone() })
                     }
                     _ => {}
@@ -3036,6 +3067,15 @@ fn list_item(r: &Value) -> Option<Track> {
     if let Some(d) = r["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]["runs"][0]["text"].as_str().and_then(parse_duration) {
         duration = Some(d);
     }
+    if artists.is_empty() {
+        for field in [&r["longBylineText"], &r["shortBylineText"], &r["subtitle"]] {
+            let fallback = fallback_artists_from_runs(field);
+            if !fallback.is_empty() {
+                artists = fallback;
+                break;
+            }
+        }
+    }
     let track_nr = text(&r["index"]).and_then(|n| n.parse().ok());
     let stands_for = like_target(&r["menu"]).filter(|v| *v != id);
     note_library_toggle(&id, &r["menu"]);
@@ -3059,16 +3099,26 @@ fn like_target(menu: &Value) -> Option<String> {
 fn panel_item(r: &Value) -> Option<Track> {
     let id = r["videoId"].as_str()?.to_owned();
     let title = text(&r["title"])?;
-    let byline = &r["longBylineText"];
-    let mut artists = artist_links(byline);
-    if artists.is_empty()
-        && let Some(name) = runs(byline).next().and_then(|r| r["text"].as_str())
-    {
-        artists.push(Link { name: name.to_owned(), id: None });
+    let byline_fields = [&r["longBylineText"], &r["shortBylineText"], &r["subtitle"]];
+    let mut artists = byline_fields
+        .iter()
+        .map(|field| artist_links(field))
+        .find(|links| !links.is_empty())
+        .unwrap_or_default();
+    if artists.is_empty() {
+        for field in [&r["shortBylineText"], &r["longBylineText"], &r["subtitle"]] {
+            let fallback = fallback_artists_from_runs(field);
+            if !fallback.is_empty() {
+                artists = fallback;
+                break;
+            }
+        }
     }
-    let album = runs(byline)
-        .find(|run| page_type(run) == Some("MUSIC_PAGE_TYPE_ALBUM"))
-        .map(|run| Link { name: run["text"].as_str().unwrap_or_default().to_owned(), id: browse_id(run) });
+    let album = byline_fields.iter().find_map(|field| {
+        runs(field)
+            .find(|run| page_type(run) == Some("MUSIC_PAGE_TYPE_ALBUM"))
+            .map(|run| Link { name: run["text"].as_str().unwrap_or_default().to_owned(), id: browse_id(run) })
+    });
     note_library_toggle(&id, &r["menu"]);
     Some(Track {
         id,
@@ -3084,6 +3134,78 @@ fn panel_item(r: &Value) -> Option<Track> {
         explicit: explicit(&r["badges"]),
         stands_for: None,
     })
+}
+
+fn is_media_kind_label(s: &str) -> bool {
+    matches!(
+        s.trim(),
+        "Song" | "Video" | "Episode" | "Lagu" | "Single" | "Track" | "Podcast" | "Audio" | "Music video" | "Video musik" | "曲" | "動画" | "노래" | "동영상"
+    )
+}
+
+fn looks_like_play_or_view_count(s: &str) -> bool {
+    if ends_with_plays(s) {
+        return true;
+    }
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with(" views")
+        || lower.ends_with(" view")
+        || lower.ends_with(" pemutaran")
+        || lower.ends_with(" ditonton")
+        || lower.ends_with(" diputar")
+        || lower.ends_with(" reproducciones")
+        || lower.ends_with(" vues")
+        || lower.ends_with(" aufrufe")
+        || lower.contains(" просмотр")
+        || lower.contains(" прослуш")
+        || trimmed.ends_with('回')
+        || trimmed.ends_with("再生")
+        || trimmed.ends_with('회')
+}
+
+fn fallback_artists_from_runs(v: &Value) -> Vec<Link> {
+    let linked = artist_links(v);
+    if !linked.is_empty() {
+        return linked;
+    }
+    let all = arr(&v["runs"]);
+    let mut out = Vec::new();
+    let mut skipped_kind = false;
+    for (i, run) in all.iter().enumerate() {
+        let trimmed = run["text"].as_str().unwrap_or_default().trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "•" {
+            if out.is_empty() && skipped_kind {
+                skipped_kind = false;
+                continue;
+            }
+            break;
+        }
+        if joins_names(all, i) {
+            continue;
+        }
+        let kind = upload_page(run).or_else(|| page_type(run));
+        let id = browse_id(run);
+        if out.is_empty() && id.is_none() && kind.is_none() && is_media_kind_label(trimmed) {
+            skipped_kind = true;
+            continue;
+        }
+        if matches!(kind, Some("MUSIC_PAGE_TYPE_ALBUM" | "MUSIC_PAGE_TYPE_PLAYLIST"))
+            || looks_like_duration(trimmed)
+            || looks_like_play_or_view_count(trimmed)
+            || is_year(trimmed)
+        {
+            continue;
+        }
+        out.push(Link { name: trimmed.to_owned(), id });
+    }
+    out
 }
 
 fn artist_links(v: &Value) -> Vec<Link> {
@@ -5457,5 +5579,111 @@ mod podcast_tests {
         assert_eq!(top.target, Target::Artist("UCaqours123".into()));
         assert_eq!(top.featured_tracks.len(), 1);
         assert_eq!(top.featured_tracks[0].id, "vidDreamy");
+    }
+
+    #[test]
+    fn panel_item_falls_back_to_short_byline_and_subtitle() {
+        let short_only = json!({
+            "videoId": "vidShort",
+            "title": {"runs": [{"text": "Mirai Ticket"}]},
+            "shortBylineText": {"runs": [{"text": "Aqours"}]},
+            "lengthText": {"runs": [{"text": "4:12"}]}
+        });
+        let t1 = panel_item(&short_only).unwrap();
+        assert_eq!(t1.artist_line(), "Aqours");
+
+        let subtitle_only = json!({
+            "videoId": "vidSub",
+            "title": {"runs": [{"text": "WATER BLUE NEW WORLD"}]},
+            "subtitle": {"runs": [{"text": "Lagu"}, {"text": " • "}, {"text": "Aqours"}, {"text": " • "}, {"text": "2018"}]},
+            "lengthText": {"runs": [{"text": "5:01"}]}
+        });
+        let t2 = panel_item(&subtitle_only).unwrap();
+        assert_eq!(t2.artist_line(), "Aqours");
+    }
+
+    #[test]
+    fn list_item_extracts_unlinked_artist_after_media_kind_and_localized_plays() {
+        let en = json!({
+            "playlistItemData": {"videoId": "vidEn"},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "DREAMY COLOR"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Song"}, {"text": " • "}, {"text": "Aqours"}, {"text": " • "}, {"text": "4:20"}]}}}
+            ]
+        });
+        let t1 = list_item(&en).unwrap();
+        assert_eq!(t1.artist_line(), "Aqours");
+        assert_eq!(t1.duration, Some(260));
+
+        let id = json!({
+            "playlistItemData": {"videoId": "vidId"},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Eikyuu hours"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Lagu"}, {"text": " • "}, {"text": "Aqours"}, {"text": " • "}, {"text": "18 rb pemutaran"}]}}}
+            ]
+        });
+        let t2 = list_item(&id).unwrap();
+        assert_eq!(t2.artist_line(), "Aqours");
+
+        let numeric_artist = json!({
+            "playlistItemData": {"videoId": "vid21"},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "redrum"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "21 Savage"}, {"text": " • "}, {"text": "100M views"}]}}}
+            ]
+        });
+        let t3 = list_item(&numeric_artist).unwrap();
+        assert_eq!(t3.artist_line(), "21 Savage");
+    }
+
+    #[test]
+    fn top_result_backfills_parent_artist_into_featured_tracks_when_omitted() {
+        let resp = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicCardShelfRenderer": {
+                                            "title": {
+                                                "runs": [{
+                                                    "text": "Aqours",
+                                                    "navigationEndpoint": {
+                                                        "browseEndpoint": {
+                                                            "browseId": "UCaqours123",
+                                                            "browseEndpointContextSupportedConfigs": {
+                                                                "browseEndpointContextMusicConfig": {
+                                                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }]
+                                            },
+                                            "subtitle": {"runs": [{"text": "Artist"}, {"text": " • "}, {"text": "253K monthly audience"}]},
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "playlistItemData": {"videoId": "vidNoArtist"},
+                                                    "flexColumns": [
+                                                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Eikyuu hours"}]}}},
+                                                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Lagu"}, {"text": " • "}, {"text": "18 rb pemutaran"}]}}}
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let top = parse_top_result(&resp).expect("parsed top result");
+        assert_eq!(top.featured_tracks.len(), 1);
+        assert_eq!(top.featured_tracks[0].artist_line(), "Aqours");
+        assert_eq!(top.featured_tracks[0].first_artist_id(), Some("UCaqours123"));
     }
 }

@@ -39,31 +39,37 @@ data class AlbumColors(
 }
 
 object DynamicPaletteExtractor {
+    private const val MAX_CACHE_ENTRIES = 200
     private val cache = ConcurrentHashMap<String, AlbumColors>()
 
     suspend fun extract(context: Context, imageUrl: String?): AlbumColors {
         if (imageUrl.isNullOrBlank()) return AlbumColors.Default
         cache[imageUrl]?.let { return it }
 
-        val extracted = withContext(Dispatchers.IO) {
+        val extracted = withContext(Dispatchers.Default) {
             runCatching {
-                val request = ImageRequest.Builder(context)
-                    .data(imageUrl)
-                    .size(128)
-                    .allowHardware(false)
-                    .build()
-                val result = context.imageLoader.execute(request) as? SuccessResult
-                val bitmap = (result?.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching AlbumColors.Default
+                val bitmap = withContext(Dispatchers.IO) {
+                    val request = ImageRequest.Builder(context.applicationContext)
+                        .data(imageUrl)
+                        .size(96)
+                        .allowHardware(false)
+                        .crossfade(false)
+                        .build()
+                    val result = context.applicationContext.imageLoader.execute(request) as? SuccessResult
+                    (result?.drawable as? BitmapDrawable)?.bitmap
+                } ?: return@runCatching AlbumColors.Default
 
-                withContext(Dispatchers.Default) {
-                    val palette = Palette.from(bitmap)
-                        .maximumColorCount(16)
-                        .generate()
-                    colorsFromPalette(palette)
-                }
+                val palette = Palette.from(bitmap)
+                    .resizeBitmapArea(96 * 96)
+                    .maximumColorCount(12)
+                    .generate()
+                colorsFromPalette(palette)
             }.getOrDefault(AlbumColors.Default)
         }
 
+        if (cache.size >= MAX_CACHE_ENTRIES) {
+            cache.clear()
+        }
         cache[imageUrl] = extracted
         return extracted
     }

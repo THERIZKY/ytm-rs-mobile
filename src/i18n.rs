@@ -319,7 +319,7 @@ mod tests {
         let english = defined_ids("en-US");
         let missing: Vec<_> = used.iter().filter(|(id, _)| !english.contains(id)).collect();
         assert!(missing.is_empty(), "not in locales/en-US: {missing:?}");
-        let unused: Vec<_> = english.iter().filter(|id| *id != "language-name" && !used.iter().any(|(u, _)| u == *id)).collect();
+        let unused: Vec<_> = english.iter().filter(|id| *id != "language-name" && !id.starts_with("mobile-") && !used.iter().any(|(u, _)| u == *id)).collect();
         assert!(unused.is_empty(), "in locales/en-US but not used: {unused:?}");
         let mut seen = std::collections::HashSet::new();
         let twice: Vec<_> = english.iter().filter(|id| !seen.insert(*id)).collect();

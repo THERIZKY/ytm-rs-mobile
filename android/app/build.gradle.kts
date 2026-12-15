@@ -1,7 +1,17 @@
+import org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+val generatedLocalesRoot = layout.buildDirectory.dir("generated/assets/locales")
+
+val syncRepoLocales = tasks.register<Sync>("syncRepoLocales") {
+    from(rootProject.file("../locales"))
+    into(generatedLocalesRoot.map { it.dir("locales") })
+    include("**/*.ftl")
 }
 
 android {
@@ -22,10 +32,19 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(generatedLocalesRoot)
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Fallback to debug keystore so `./gradlew assembleRelease` produces an immediately
+            // installable R8-optimized APK when no custom release keystore is configured.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -62,6 +81,15 @@ android {
     }
 }
 
+composeCompiler {
+    // StrongSkipping is enabled by default on Kotlin 2.0.20+; also optimize non-skipping groups.
+    featureFlags.add(ComposeFeatureFlag.OptimizeNonSkippingGroups)
+}
+
+tasks.named("preBuild") {
+    dependsOn(syncRepoLocales)
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -81,7 +109,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.guava)
 
     // UniFFI JNA runtime bridge (must use @aar on Android so libjnidispatch.so is packaged).
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    implementation(variantOf(libs.jna) { artifactType("aar") })
 
     // Media3 ExoPlayer (progressive + HLS) and background MediaSessionService.
     implementation(libs.androidx.media3.exoplayer)

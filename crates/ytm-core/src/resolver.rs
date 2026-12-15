@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::innertube::{self, Want};
+use crate::innertube::{self, AudioQuality, Want};
 use crate::webmusic::{self, ChallengeSolver};
 use crate::{proxy, ytmapi};
 
@@ -332,6 +332,11 @@ impl Resolver {
     /// direct progressive audio URL (Opus/WebM or AAC/MP4) or an HLS media playlist URL
     /// (`itag 234`), falling back to iOS Producer for Made for Kids tracks.
     pub async fn resolve_mobile(&self, video_id: &str, prefer_hls: bool) -> anyhow::Result<MobileStream> {
+        self.resolve_mobile_with_quality(video_id, prefer_hls, AudioQuality::High).await
+    }
+
+    /// Resolve a playable mobile stream URL honoring the user's preferred [`AudioQuality`] tier.
+    pub async fn resolve_mobile_with_quality(&self, video_id: &str, prefer_hls: bool, quality: AudioQuality) -> anyhow::Result<MobileStream> {
         let use_hls = prefer_hls || self.visionos_hls_enabled();
         if use_hls && !self.refused(video_id, Source::VisionOsHls) {
             match self.visionos_hls_playlist(video_id).await {
@@ -341,12 +346,12 @@ impl Resolver {
             }
         }
         if !self.refused(video_id, Source::VisionOs) {
-            match self.visionos_stream(video_id, Want::Play).await {
+            match self.visionos_stream_with_quality(video_id, quality).await {
                 Ok(s) => return Ok(mobile_progressive(s, innertube::UA, Source::VisionOs)),
                 Err(e) if needs_account(&e) => return Err(e),
                 Err(e) if not_available(&e) => {
                     if !self.refused(video_id, Source::IosProducer) {
-                        match self.ios_producer_stream(video_id).await {
+                        match self.ios_producer_stream_with_quality(video_id, quality).await {
                             Ok(s) => return Ok(mobile_progressive(s, innertube::IOS_PRODUCER_UA, Source::IosProducer)),
                             Err(ios) => {
                                 log::info!("{video_id}: iOS Producer can't play it either ({ios:#})");
@@ -369,7 +374,7 @@ impl Resolver {
             }
         }
         anyhow::ensure!(!self.refused(video_id, Source::IosProducer), "{}", crate::tr!("backend-stream-refused"));
-        Ok(mobile_progressive(self.ios_producer_stream(video_id).await?, innertube::IOS_PRODUCER_UA, Source::IosProducer))
+        Ok(mobile_progressive(self.ios_producer_stream_with_quality(video_id, quality).await?, innertube::IOS_PRODUCER_UA, Source::IosProducer))
     }
 
     /// Find a stream URL, trying the fastest source that can play the song. A download
@@ -617,6 +622,11 @@ impl Resolver {
         innertube::ios_producer_audio_stream(&self.http(), video_id, &vd).await
     }
 
+    async fn ios_producer_stream_with_quality(&self, video_id: &str, quality: AudioQuality) -> anyhow::Result<innertube::Stream> {
+        let vd = self.api.visitor_data(false).await?;
+        innertube::ios_producer_audio_stream_with_quality(&self.http(), video_id, &vd, quality).await
+    }
+
     async fn visionos_hls(&self, video_id: &str) -> anyhow::Result<innertube::HlsStream> {
         let vd = self.api.visitor_data(false).await?;
         match innertube::hls_audio(&self.http(), video_id, &vd).await {
@@ -653,6 +663,19 @@ impl Resolver {
                 log::info!("visionOS player: {e:#}; retrying with new visitor data");
                 let vd = self.api.visitor_data(true).await?;
                 innertube::audio_stream(&self.http(), video_id, &vd, want).await
+            }
+        }
+    }
+
+    async fn visionos_stream_with_quality(&self, video_id: &str, quality: AudioQuality) -> anyhow::Result<innertube::Stream> {
+        let vd = self.api.visitor_data(false).await?;
+        match innertube::audio_stream_with_quality(&self.http(), video_id, &vd, quality).await {
+            Ok(s) => Ok(s),
+            Err(e) if needs_account(&e) => Err(e),
+            Err(e) => {
+                log::info!("visionOS player: {e:#}; retrying with new visitor data");
+                let vd = self.api.visitor_data(true).await?;
+                innertube::audio_stream_with_quality(&self.http(), video_id, &vd, quality).await
             }
         }
     }

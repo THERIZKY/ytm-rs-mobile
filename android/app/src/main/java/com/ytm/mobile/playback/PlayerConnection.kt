@@ -3,6 +3,7 @@ package com.ytm.mobile.playback
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -18,23 +19,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/**
+ * Low-frequency playback metadata snapshot. High-frequency `positionMs` is intentionally
+ * isolated into [PlayerConnection.positionMs] so periodic ticker updates never recompose
+ * unrelated screens during 60–120 FPS scrolling.
+ */
+@Immutable
 data class PlaybackSnapshot(
     val isConnected: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val repeatOneEnabled: Boolean = false,
 )
 
 /**
- * Manages the [MediaController] connection to [PlaybackService] and exposes reactive
- * playback state plus adaptive position polling (33 ms during Karaoke Lyrics, 150 ms otherwise).
+ * Manages the [MediaController] connection to [PlaybackService] and exposes:
+ * - Low-frequency [snapshot] (play/pause, buffering, duration, repeat mode)
+ * - Isolated high-frequency [positionMs] polled adaptively (33 ms during Karaoke Lyrics, 200 ms otherwise)
  */
 class PlayerConnection(context: Context) {
     private val appContext = context.applicationContext
@@ -48,6 +54,9 @@ class PlayerConnection(context: Context) {
 
     private val _snapshot = MutableStateFlow(PlaybackSnapshot())
     val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
+
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -108,6 +117,7 @@ class PlayerConnection(context: Context) {
             sourceLabel = sourceLabel,
             autoMixEnabled = autoMixEnabled,
         )
+        _positionMs.value = 0L
         if (controller != null) {
             sendPlayIndex(startIndex)
         } else {
@@ -119,6 +129,7 @@ class PlayerConnection(context: Context) {
     fun playQueueIndex(index: Int) {
         val tracks = PlaybackQueueStore.state.value.tracks
         if (index !in tracks.indices) return
+        _positionMs.value = 0L
         if (controller != null) {
             sendPlayIndex(index)
         } else {
@@ -133,6 +144,7 @@ class PlayerConnection(context: Context) {
         } else {
             if (c.playbackState == Player.STATE_ENDED) {
                 c.seekTo(0L)
+                _positionMs.value = 0L
             }
             c.play()
         }
@@ -162,7 +174,7 @@ class PlayerConnection(context: Context) {
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         controller?.seekTo(clamped)
-        _snapshot.update { it.copy(positionMs = clamped) }
+        _positionMs.value = clamped
     }
 
     fun skipToNext() {
@@ -231,23 +243,35 @@ class PlayerConnection(context: Context) {
         } else {
             rawDuration
         }
-        _snapshot.value = PlaybackSnapshot(
+        val nextSnapshot = PlaybackSnapshot(
             isConnected = true,
             isPlaying = c.isPlaying,
             isBuffering = c.playbackState == Player.STATE_BUFFERING,
-            positionMs = c.currentPosition.coerceAtLeast(0L),
             durationMs = durationMs,
             repeatOneEnabled = c.repeatMode == Player.REPEAT_MODE_ONE,
         )
+        if (_snapshot.value != nextSnapshot) {
+            _snapshot.value = nextSnapshot
+        }
+        _positionMs.value = c.currentPosition.coerceAtLeast(0L)
+    }
+
+    private fun syncPositionOnly() {
+        val c = controller ?: return
+        _positionMs.value = c.currentPosition.coerceAtLeast(0L)
+        val rawDuration = c.duration
+        if (rawDuration != C.TIME_UNSET && rawDuration > 0L && _snapshot.value.durationMs != rawDuration) {
+            _snapshot.value = _snapshot.value.copy(durationMs = rawDuration)
+        }
     }
 
     private fun updatePolling(isPlaying: Boolean) {
         if (isPlaying) {
             if (positionPollJob?.isActive == true) return
-            val intervalMs = if (highFrequencyPolling) 33L else 150L
+            val intervalMs = if (highFrequencyPolling) 33L else 200L
             positionPollJob = scope.launch {
                 while (isActive) {
-                    syncFromController()
+                    syncPositionOnly()
                     delay(intervalMs)
                 }
             }

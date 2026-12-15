@@ -1,6 +1,7 @@
 package com.ytm.mobile.data
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -17,12 +18,14 @@ import java.util.UUID
 
 private val Context.ytmDataStore: DataStore<Preferences> by preferencesDataStore(name = "ytm_mobile_prefs")
 
+@Immutable
 data class PlayHistoryEntry(
     val track: FfiTrack,
     val playCount: Int,
     val lastPlayedAtMs: Long,
 )
 
+@Immutable
 data class LocalPlaylist(
     val id: String,
     val name: String,
@@ -30,6 +33,7 @@ data class LocalPlaylist(
     val createdAtMs: Long,
 )
 
+@Immutable
 data class SavedCollection(
     val browseId: String,
     val isAlbum: Boolean,
@@ -45,6 +49,7 @@ enum class AudioQualityPref {
     HIGH,
 }
 
+@Immutable
 data class AppSettings(
     val audioQuality: AudioQualityPref = AudioQualityPref.NORMAL,
     val volumeNormalizationEnabled: Boolean = false,
@@ -53,8 +58,11 @@ data class AppSettings(
     val equalizerEnabled: Boolean = false,
     val equalizerBandLevelsMb: List<Int> = emptyList(),
     val bassBoostStrength: Int = 0,
+    /** `"system"` follows the device locale, or an explicit `/locales` folder code such as `"en-US"`, `"id-ID"`, `"ja-JP"`. */
+    val appLanguage: String = LocalStorage.SYSTEM_LANGUAGE_CODE,
 )
 
+@Immutable
 data class DownloadedTrack(
     val track: FfiTrack,
     val filePath: String,
@@ -112,6 +120,7 @@ class LocalStorage(context: Context) {
             equalizerEnabled = prefs[KEY_EQ_ENABLED] ?: false,
             equalizerBandLevelsMb = decodeIntList(prefs[KEY_EQ_BAND_LEVELS]),
             bassBoostStrength = (prefs[KEY_BASS_BOOST_STRENGTH] ?: 0).coerceIn(0, 1000),
+            appLanguage = prefs[KEY_APP_LANGUAGE]?.takeIf { it.isNotBlank() } ?: SYSTEM_LANGUAGE_CODE,
         )
     }
 
@@ -334,7 +343,15 @@ class LocalStorage(context: Context) {
         }
     }
 
+    suspend fun setAppLanguage(languageCode: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_APP_LANGUAGE] = languageCode.trim().ifEmpty { SYSTEM_LANGUAGE_CODE }
+        }
+    }
+
     companion object {
+        const val SYSTEM_LANGUAGE_CODE = "system"
+
         private val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history")
         private val KEY_PLAY_HISTORY = stringPreferencesKey("play_history_entries")
         private val KEY_RECENT_TRACKS = stringPreferencesKey("recent_tracks")
@@ -349,6 +366,7 @@ class LocalStorage(context: Context) {
         private val KEY_EQ_ENABLED = booleanPreferencesKey("settings_eq_enabled")
         private val KEY_EQ_BAND_LEVELS = stringPreferencesKey("settings_eq_band_levels")
         private val KEY_BASS_BOOST_STRENGTH = intPreferencesKey("settings_bass_boost_strength")
+        private val KEY_APP_LANGUAGE = stringPreferencesKey("settings_app_language")
 
         private const val MAX_SEARCH_HISTORY = 20
         private const val MAX_RECENT_TRACKS = 24

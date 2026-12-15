@@ -19,23 +19,26 @@ class YtmApplication : Application(), ImageLoaderFactory {
     }
 
     /**
-     * Configures a persistent 100 MB disk cache for Coil album artwork and disables strict
-     * HTTP cache-header expiry so downloaded tracks display cover art seamlessly offline.
+     * Global Coil ImageLoader tuned for 60–120 FPS scrolling and Airplane Mode resilience:
+     * - 25% available heap memory cache for instant recycled thumbnail hits
+     * - 150 MB persistent disk cache with `respectCacheHeaders(false)` for offline covers
+     * - Hardware bitmaps enabled by default and lightweight 150 ms crossfade
      */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .memoryCache {
             MemoryCache.Builder(this)
-                .maxSizePercent(0.20)
+                .maxSizePercent(0.25)
                 .build()
         }
         .diskCache {
             DiskCache.Builder()
                 .directory(File(cacheDir, "image_cache"))
-                .maxSizeBytes(100L * 1024L * 1024L)
+                .maxSizeBytes(150L * 1024L * 1024L)
                 .build()
         }
+        .allowHardware(true)
         .respectCacheHeaders(false)
-        .crossfade(true)
+        .crossfade(150)
         .build()
 
     private fun initRustCore() {

@@ -55,27 +55,35 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.ytm.mobile.R
 import com.ytm.mobile.ffi.FfiAlbumItem
 import com.ytm.mobile.ffi.FfiArtistItem
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
 
+private data class HomeMoodChip(
+    val queryKey: String,
+    val localeKey: String,
+)
+
 private val HomeMoodChips = listOf(
-    "Relax",
-    "Commute",
-    "Sad",
-    "Energize",
-    "Workout",
-    "Focus",
+    HomeMoodChip("Relax", "mood-relax"),
+    HomeMoodChip("Commute", "mood-commute"),
+    HomeMoodChip("Sad", "mood-sad"),
+    HomeMoodChip("Energize", "mood-energize"),
+    HomeMoodChip("Workout", "mood-workout"),
+    HomeMoodChip("Focus", "mood-focus"),
+)
+
+private val SpeedDialTileShape = RoundedCornerShape(8.dp)
+private val SpeedDialScrimBrush = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color(0xD9000000)),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,6 +118,13 @@ fun HomeScreen(
         animationSpec = tween(durationMillis = 550),
         label = "homeAmbientTop",
     )
+    val topGradientBrush = remember(ambientTop) {
+        Brush.verticalGradient(
+            0f to ambientTop.copy(alpha = 0.85f),
+            0.55f to ambientTop.copy(alpha = 0.22f),
+            1f to YtmColors.Black,
+        )
+    }
 
     val speedDialPool = remember(homeState.speedDialTracks, recentTracks, homeState.quickPicks) {
         val seen = HashSet<String>()
@@ -128,9 +143,15 @@ fun HomeScreen(
         }
     }
 
-    val sectionTitle = homeState.selectedMood?.let { "$it Mix" }
-        ?: stringResource(R.string.quick_picks)
-    val fallbackPersonalizedTitle = stringResource(R.string.mixed_for_you)
+    val selectedMoodLocalized = homeState.selectedMood?.let { moodKey ->
+        val chip = HomeMoodChips.firstOrNull { it.queryKey == moodKey }
+        if (chip != null) tr(chip.localeKey) else moodKey
+    }
+    val sectionTitle = selectedMoodLocalized?.let { tr("mobile-mood-mix", "mood" to it) }
+        ?: tr("nav-quick-picks")
+    val fallbackPersonalizedTitle = tr("mobile-mixed-for-you")
+    val playAllLabel = tr("mobile-play-all")
+    val playingFromQuickPicks = tr("mobile-playing-from", "source" to sectionTitle)
 
     val hasSimilarSection = homeState.similarTracks.isNotEmpty() ||
         homeState.similarAlbums.isNotEmpty() ||
@@ -147,18 +168,11 @@ fun HomeScreen(
             .fillMaxSize()
             .background(YtmColors.Black),
     ) {
-        // Top ambient gradient matching YouTube Music Home
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(340.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0f to ambientTop.copy(alpha = 0.85f),
-                        0.55f to ambientTop.copy(alpha = 0.22f),
-                        1f to YtmColors.Black,
-                    ),
-                ),
+                .background(topGradientBrush),
         )
 
         PullToRefreshBox(
@@ -184,8 +198,7 @@ fun HomeScreen(
                     .statusBarsPadding(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding),
             ) {
-                // Top bar: YTM Music logo + bell, sparkle, avatar
-                item(key = "top_bar") {
+                item(key = "top_bar", contentType = "home_top_bar") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -198,7 +211,7 @@ fun HomeScreen(
                         IconButton(onClick = onRefresh) {
                             Icon(
                                 imageVector = Icons.Outlined.Notifications,
-                                contentDescription = null,
+                                contentDescription = tr("nav-refresh"),
                                 tint = YtmColors.White,
                                 modifier = Modifier.size(23.dp),
                             )
@@ -206,7 +219,7 @@ fun HomeScreen(
                         IconButton(onClick = onOpenSearch) {
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
+                                contentDescription = tr("settings-search"),
                                 tint = YtmColors.White,
                                 modifier = Modifier.size(22.dp),
                             )
@@ -214,7 +227,7 @@ fun HomeScreen(
                         IconButton(onClick = onOpenSettings) {
                             Icon(
                                 imageVector = Icons.Rounded.Settings,
-                                contentDescription = stringResource(R.string.settings_title),
+                                contentDescription = tr("settings-title"),
                                 tint = YtmColors.White,
                                 modifier = Modifier.size(22.dp),
                             )
@@ -226,41 +239,42 @@ fun HomeScreen(
                     }
                 }
 
-                // Mood filter chips strip
-                item(key = "mood_chips") {
+                item(key = "mood_chips", contentType = "mood_chips_row") {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(HomeMoodChips) { mood ->
+                        items(
+                            items = HomeMoodChips,
+                            key = { chip -> "mood_${chip.queryKey}" },
+                            contentType = { "mood_chip" },
+                        ) { mood ->
                             YtmFilterChip(
-                                label = mood,
-                                selected = homeState.selectedMood == mood,
+                                label = tr(mood.localeKey),
+                                selected = homeState.selectedMood == mood.queryKey,
                                 translucent = true,
-                                onClick = { onSelectMood(mood) },
+                                onClick = { onSelectMood(mood.queryKey) },
                             )
                         }
                     }
                 }
 
                 if (showInitialSkeleton) {
-                    item(key = "home_skeleton") {
+                    item(key = "home_skeleton", contentType = "home_skeleton") {
                         HomeLoadingSkeleton(showSpeedDialSkeleton = speedDialPool.isEmpty())
                     }
                 }
 
-                // 3x3 Speed Dial Grid (Card 0 = Replay Mix with crisp white border; song tiles start Radio Auto-Mix)
                 if (speedDialPool.isNotEmpty()) {
-                    item(key = "speed_dial_grid") {
+                    item(key = "speed_dial_grid", contentType = "speed_dial_grid") {
                         Spacer(modifier = Modifier.height(8.dp))
                         SpeedDialGrid(
                             tracks = speedDialPool,
                             replayMixTracks = replayMixTracks,
                             onOpenReplayMix = { onOpenReplayMix(replayMixTracks) },
-                            onTrackClick = { track -> onSingleTrackClick(track) },
+                            onTrackClick = onSingleTrackClick,
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        // Subtle pagination dots matching MAINPAGE.jpg
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Center,
@@ -291,22 +305,13 @@ fun HomeScreen(
                     }
                 }
 
-                // Quick Picks / Mood Mix header + "Play all" pill
                 if (!showInitialSkeleton) {
-                    item(key = "quick_picks_header") {
+                    item(key = "quick_picks_header", contentType = "section_header") {
                         HomeSectionHeader(
                             title = sectionTitle,
-                            actionLabel = if (homeState.quickPicks.isNotEmpty()) {
-                                stringResource(R.string.play_all)
-                            } else {
-                                null
-                            },
+                            actionLabel = if (homeState.quickPicks.isNotEmpty()) playAllLabel else null,
                             onActionClick = {
-                                onPlayCollection(
-                                    homeState.quickPicks,
-                                    0,
-                                    "Playing from $sectionTitle",
-                                )
+                                onPlayCollection(homeState.quickPicks, 0, playingFromQuickPicks)
                             },
                         )
                     }
@@ -316,7 +321,7 @@ fun HomeScreen(
                     showInitialSkeleton -> Unit
 
                     homeState.errorMessage != null && homeState.quickPicks.isEmpty() -> {
-                        item(key = "error") {
+                        item(key = "error", contentType = "error_state") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -335,7 +340,7 @@ fun HomeScreen(
                                     color = YtmColors.White,
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.retry),
+                                        text = tr("ui-try-again"),
                                         color = YtmColors.Black,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -350,6 +355,7 @@ fun HomeScreen(
                         itemsIndexed(
                             items = visibleQuickPicks,
                             key = { index, track -> "pick_${index}_${track.id}" },
+                            contentType = { _, _ -> "track_row" },
                         ) { _, track ->
                             YtmTrackRow(
                                 track = track,
@@ -363,33 +369,25 @@ fun HomeScreen(
                     }
                 }
 
-                // Personalized "Similar to [Favorite Artist]" / "Mixed for you" section
                 if (!showInitialSkeleton && hasSimilarSection) {
                     val personalizedTitle = homeState.similarSectionTitle
                         ?.takeIf { it.isNotBlank() }
                         ?: fallbackPersonalizedTitle
 
-                    item(key = "similar_section_header") {
+                    item(key = "similar_section_header", contentType = "section_header") {
+                        val playingFromPersonalized = tr("mobile-playing-from", "source" to personalizedTitle)
                         Spacer(modifier = Modifier.height(22.dp))
                         HomeSectionHeader(
                             title = personalizedTitle,
-                            actionLabel = if (homeState.similarTracks.isNotEmpty()) {
-                                stringResource(R.string.play_all)
-                            } else {
-                                null
-                            },
+                            actionLabel = if (homeState.similarTracks.isNotEmpty()) playAllLabel else null,
                             onActionClick = {
-                                onPlayCollection(
-                                    homeState.similarTracks,
-                                    0,
-                                    "Playing from $personalizedTitle",
-                                )
+                                onPlayCollection(homeState.similarTracks, 0, playingFromPersonalized)
                             },
                         )
                     }
 
                     if (homeState.similarAlbums.isNotEmpty()) {
-                        item(key = "similar_albums_row") {
+                        item(key = "similar_albums_row", contentType = "album_carousel") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -397,6 +395,7 @@ fun HomeScreen(
                                 itemsIndexed(
                                     items = homeState.similarAlbums,
                                     key = { idx, album -> "home_album_${idx}_${album.browseId}" },
+                                    contentType = { _, _ -> "album_card" },
                                 ) { _, album ->
                                     MediaSquareCarouselCard(
                                         title = album.title,
@@ -413,6 +412,7 @@ fun HomeScreen(
                         itemsIndexed(
                             items = homeState.similarTracks,
                             key = { idx, track -> "sim_${idx}_${track.id}" },
+                            contentType = { _, _ -> "track_row" },
                         ) { _, track ->
                             YtmTrackRow(
                                 track = track,
@@ -426,15 +426,15 @@ fun HomeScreen(
                     }
 
                     if (homeState.similarArtists.isNotEmpty()) {
-                        item(key = "similar_artists_header") {
+                        item(key = "similar_artists_header", contentType = "section_header") {
                             Spacer(modifier = Modifier.height(18.dp))
                             HomeSectionHeader(
-                                title = "Artists for you",
+                                title = tr("mobile-artists-for-you"),
                                 actionLabel = null,
                                 onActionClick = {},
                             )
                         }
-                        item(key = "similar_artists_row") {
+                        item(key = "similar_artists_row", contentType = "artist_carousel") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -442,6 +442,7 @@ fun HomeScreen(
                                 itemsIndexed(
                                     items = homeState.similarArtists,
                                     key = { idx, artist -> "home_artist_${idx}_${artist.browseId}" },
+                                    contentType = { _, _ -> "artist_card" },
                                 ) { _, artist ->
                                     ArtistCarouselCard(
                                         artist = artist,
@@ -511,11 +512,7 @@ private fun HomeLoadingSkeleton(showSpeedDialSkeleton: Boolean) {
         label = "homeShimmerOffset",
     )
     val brush = Brush.linearGradient(
-        colors = listOf(
-            Color(0xFF141414),
-            Color(0xFF262626),
-            Color(0xFF141414),
-        ),
+        colors = listOf(Color(0xFF141414), Color(0xFF262626), Color(0xFF141414)),
         start = Offset(shimmerOffset, 0f),
         end = Offset(shimmerOffset + 320f, 120f),
     )
@@ -537,7 +534,7 @@ private fun HomeLoadingSkeleton(showSpeedDialSkeleton: Boolean) {
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(SpeedDialTileShape)
                                     .background(brush),
                             )
                         }
@@ -547,7 +544,6 @@ private fun HomeLoadingSkeleton(showSpeedDialSkeleton: Boolean) {
             Spacer(modifier = Modifier.height(26.dp))
         }
 
-        // Section header skeleton bar
         Box(
             modifier = Modifier
                 .width(148.dp)
@@ -557,7 +553,6 @@ private fun HomeLoadingSkeleton(showSpeedDialSkeleton: Boolean) {
         )
         Spacer(modifier = Modifier.height(14.dp))
 
-        // 6 track row skeletons
         repeat(6) {
             Row(
                 modifier = Modifier
@@ -601,9 +596,9 @@ private fun SpeedDialGrid(
     onOpenReplayMix: () -> Unit,
     onTrackClick: (FfiTrack) -> Unit,
 ) {
-    // 3 rows x 3 columns = up to 9 cards. Slot 0 is always the highlighted Replay Mix card.
     val totalSlots = (tracks.size + 1).coerceAtMost(9)
     val rows = (totalSlots + 2) / 3
+    val replayMixLabel = tr("mobile-replay-mix")
 
     Column(
         modifier = Modifier
@@ -620,7 +615,7 @@ private fun SpeedDialGrid(
                     val slot = row * 3 + col
                     if (slot == 0) {
                         SpeedDialTile(
-                            title = stringResource(R.string.replay_mix),
+                            title = replayMixLabel,
                             imageUrl = replayMixTracks.firstOrNull()?.thumbnailUrl,
                             isHighlightedMix = true,
                             onClick = onOpenReplayMix,
@@ -655,15 +650,19 @@ private fun SpeedDialTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val imageRequest = rememberSizedImageRequest(
+        imageUrl = imageUrl,
+        targetSizePx = 384,
+        crossfadeMs = 0,
+    )
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(shape)
+            .clip(SpeedDialTileShape)
             .background(YtmColors.SurfaceChip)
             .then(
                 if (isHighlightedMix) {
-                    Modifier.border(2.dp, YtmColors.White, shape)
+                    Modifier.border(2.dp, YtmColors.White, SpeedDialTileShape)
                 } else {
                     Modifier
                 },
@@ -678,25 +677,20 @@ private fun SpeedDialTile(
                 .size(34.dp)
                 .align(Alignment.Center),
         )
-        if (!imageUrl.isNullOrBlank()) {
+        if (imageRequest != null) {
             AsyncImage(
-                model = imageUrl,
+                model = imageRequest,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        // Bottom gradient scrim for crisp white label legibility
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
                 .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color(0xD9000000)),
-                    ),
-                ),
+                .background(SpeedDialScrimBrush),
         )
         Row(
             modifier = Modifier

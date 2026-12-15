@@ -50,7 +50,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -59,7 +58,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ytm.mobile.R
 import com.ytm.mobile.ffi.FfiAlbumItem
 import com.ytm.mobile.ffi.FfiArtistItem
 import com.ytm.mobile.ffi.FfiPlaylistItem
@@ -81,6 +79,8 @@ fun SearchScreen(
     searchState: SearchUiState,
     recentTracks: List<FfiTrack>,
     currentTrackId: String?,
+    downloadedIds: Set<String> = emptySet(),
+    downloadProgressById: Map<String, Float> = emptyMap(),
     bottomContentPadding: Dp,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
@@ -140,7 +140,7 @@ fun SearchScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
+                            contentDescription = tr("nav-back"),
                             tint = YtmColors.White,
                             modifier = Modifier.size(22.dp),
                         )
@@ -154,7 +154,7 @@ fun SearchScreen(
                     ) {
                         if (searchState.query.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.search_placeholder),
+                                text = tr("nav-search-music"),
                                 color = Color(0xFF9E9E9E),
                                 fontSize = 16.sp,
                                 maxLines = 1,
@@ -185,7 +185,7 @@ fun SearchScreen(
                         IconButton(onClick = onClearSearch) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.clear_search),
+                                contentDescription = tr("nav-clear-search"),
                                 tint = YtmColors.White,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -194,7 +194,7 @@ fun SearchScreen(
                         IconButton(onClick = {}) {
                             Icon(
                                 imageVector = Icons.Rounded.Mic,
-                                contentDescription = stringResource(R.string.voice_search),
+                                contentDescription = tr("settings-search"),
                                 tint = YtmColors.White,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -214,7 +214,7 @@ fun SearchScreen(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = stringResource(R.string.song_search),
+                        contentDescription = tr("settings-search"),
                         tint = YtmColors.White,
                         modifier = Modifier.size(21.dp),
                     )
@@ -254,7 +254,7 @@ fun SearchScreen(
                             color = YtmColors.White,
                         ) {
                             Text(
-                                text = stringResource(R.string.retry),
+                                text = tr("ui-try-again"),
                                 color = YtmColors.Black,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -266,7 +266,7 @@ fun SearchScreen(
 
                 searchState.hasSearched && searchState.isEmptyResults -> {
                     Text(
-                        text = stringResource(R.string.search_no_results),
+                        text = tr("nav-no-results"),
                         color = YtmColors.TextSecondary,
                         fontSize = 15.sp,
                         modifier = Modifier.align(Alignment.Center),
@@ -278,6 +278,8 @@ fun SearchScreen(
                         results = searchState.results,
                         selectedFilter = searchState.selectedFilter,
                         currentTrackId = currentTrackId,
+                        downloadedIds = downloadedIds,
+                        downloadProgressById = downloadProgressById,
                         bottomContentPadding = bottomContentPadding,
                         onSelectFilter = onSelectFilter,
                         onTopResultClick = {
@@ -340,6 +342,8 @@ private fun CategorizedSearchResultsContent(
     results: FfiSearchResults,
     selectedFilter: SearchCategoryFilter?,
     currentTrackId: String?,
+    downloadedIds: Set<String>,
+    downloadProgressById: Map<String, Float>,
     bottomContentPadding: Dp,
     onSelectFilter: (SearchCategoryFilter?) -> Unit,
     onTopResultClick: (FfiTopResult) -> Unit,
@@ -350,63 +354,65 @@ private fun CategorizedSearchResultsContent(
     onAlbumClick: (FfiAlbumItem) -> Unit,
     onPlaylistClick: (FfiPlaylistItem) -> Unit,
 ) {
+    val moreLabel = tr("player-more")
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomContentPadding),
     ) {
         // Horizontal category filter chips: All, Songs, Videos, Albums, Artists, Playlists
-        item(key = "category_chips") {
+        item(key = "category_chips", contentType = "filter_chips") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "chip_all") {
+                item(key = "chip_all", contentType = "filter_chip") {
                     YtmFilterChip(
-                        label = stringResource(R.string.search_all),
+                        label = tr("mobile-search-all"),
                         selected = selectedFilter == null,
                         onClick = { onSelectFilter(null) },
                     )
                 }
                 if (results.songs.isNotEmpty()) {
-                    item(key = "chip_songs") {
+                    item(key = "chip_songs", contentType = "filter_chip") {
                         YtmFilterChip(
-                            label = stringResource(R.string.search_songs),
+                            label = tr("nav-songs"),
                             selected = selectedFilter == SearchCategoryFilter.SONGS,
                             onClick = { onSelectFilter(SearchCategoryFilter.SONGS) },
                         )
                     }
                 }
                 if (results.videos.isNotEmpty()) {
-                    item(key = "chip_videos") {
+                    item(key = "chip_videos", contentType = "filter_chip") {
                         YtmFilterChip(
-                            label = stringResource(R.string.search_videos),
+                            label = tr("nav-videos"),
                             selected = selectedFilter == SearchCategoryFilter.VIDEOS,
                             onClick = { onSelectFilter(SearchCategoryFilter.VIDEOS) },
                         )
                     }
                 }
                 if (results.albums.isNotEmpty()) {
-                    item(key = "chip_albums") {
+                    item(key = "chip_albums", contentType = "filter_chip") {
                         YtmFilterChip(
-                            label = stringResource(R.string.search_albums),
+                            label = tr("nav-albums"),
                             selected = selectedFilter == SearchCategoryFilter.ALBUMS,
                             onClick = { onSelectFilter(SearchCategoryFilter.ALBUMS) },
                         )
                     }
                 }
                 if (results.artists.isNotEmpty()) {
-                    item(key = "chip_artists") {
+                    item(key = "chip_artists", contentType = "filter_chip") {
                         YtmFilterChip(
-                            label = stringResource(R.string.search_artists),
+                            label = tr("nav-artists"),
                             selected = selectedFilter == SearchCategoryFilter.ARTISTS,
                             onClick = { onSelectFilter(SearchCategoryFilter.ARTISTS) },
                         )
                     }
                 }
                 if (results.playlists.isNotEmpty()) {
-                    item(key = "chip_playlists") {
+                    item(key = "chip_playlists", contentType = "filter_chip") {
                         YtmFilterChip(
-                            label = stringResource(R.string.search_playlists),
+                            label = tr("nav-playlists"),
                             selected = selectedFilter == SearchCategoryFilter.PLAYLISTS,
                             onClick = { onSelectFilter(SearchCategoryFilter.PLAYLISTS) },
                         )
@@ -421,6 +427,7 @@ private fun CategorizedSearchResultsContent(
                 items(
                     items = results.artists,
                     key = { "filter_artist_${it.browseId}" },
+                    contentType = { "artist_row" },
                 ) { artist ->
                     SearchArtistListRow(
                         artist = artist,
@@ -433,10 +440,13 @@ private fun CategorizedSearchResultsContent(
                 itemsIndexed(
                     items = results.songs,
                     key = { index, track -> "filter_song_${index}_${track.id}" },
+                    contentType = { _, _ -> "track_row" },
                 ) { _, track ->
                     YtmTrackRow(
                         track = track,
                         isPlayingTrack = track.id == currentTrackId,
+                        isDownloaded = track.id in downloadedIds,
+                        downloadProgress = downloadProgressById[track.id],
                         onClick = { onSingleTrackClick(track) },
                         onMoreClick = { onTrackMoreClick(track) },
                     )
@@ -447,10 +457,13 @@ private fun CategorizedSearchResultsContent(
                 itemsIndexed(
                     items = results.videos,
                     key = { index, video -> "filter_video_${index}_${video.id}" },
+                    contentType = { _, _ -> "track_row" },
                 ) { _, video ->
                     YtmTrackRow(
                         track = video,
                         isPlayingTrack = video.id == currentTrackId,
+                        isDownloaded = video.id in downloadedIds,
+                        downloadProgress = downloadProgressById[video.id],
                         onClick = { onSingleTrackClick(video) },
                         onMoreClick = { onTrackMoreClick(video) },
                     )
@@ -461,6 +474,7 @@ private fun CategorizedSearchResultsContent(
                 items(
                     items = results.albums,
                     key = { "filter_album_${it.browseId}" },
+                    contentType = { "collection_row" },
                 ) { album ->
                     SearchCollectionListRow(
                         title = album.title,
@@ -475,6 +489,7 @@ private fun CategorizedSearchResultsContent(
                 items(
                     items = results.playlists,
                     key = { "filter_playlist_${it.browseId}" },
+                    contentType = { "collection_row" },
                 ) { playlist ->
                     SearchCollectionListRow(
                         title = playlist.title,
@@ -488,7 +503,7 @@ private fun CategorizedSearchResultsContent(
             null -> {
                 // 1. Top Result Card (matching RefrensiDesign/GROUPSEARCH.jpg)
                 results.topResult?.let { top ->
-                    item(key = "top_result_card") {
+                    item(key = "top_result_card", contentType = "top_result") {
                         Spacer(modifier = Modifier.height(6.dp))
                         TopResultCard(
                             top = top,
@@ -513,10 +528,10 @@ private fun CategorizedSearchResultsContent(
 
                 // 2. Top Songs section
                 if (results.songs.isNotEmpty()) {
-                    item(key = "songs_header") {
+                    item(key = "songs_header", contentType = "section_header") {
                         SearchSectionHeader(
-                            title = stringResource(R.string.search_songs),
-                            actionLabel = if (results.songs.size > 5) "More" else null,
+                            title = tr("nav-songs"),
+                            actionLabel = if (results.songs.size > 5) moreLabel else null,
                             onActionClick = { onSelectFilter(SearchCategoryFilter.SONGS) },
                         )
                     }
@@ -524,10 +539,13 @@ private fun CategorizedSearchResultsContent(
                     itemsIndexed(
                         items = visibleSongs,
                         key = { index, track -> "top_song_${index}_${track.id}" },
+                        contentType = { _, _ -> "track_row" },
                     ) { _, track ->
                         YtmTrackRow(
                             track = track,
                             isPlayingTrack = track.id == currentTrackId,
+                            isDownloaded = track.id in downloadedIds,
+                            downloadProgress = downloadProgressById[track.id],
                             onClick = { onSingleTrackClick(track) },
                             onMoreClick = { onTrackMoreClick(track) },
                         )
@@ -536,20 +554,23 @@ private fun CategorizedSearchResultsContent(
 
                 // 3. Videos section
                 if (results.videos.isNotEmpty()) {
-                    item(key = "videos_header") {
+                    item(key = "videos_header", contentType = "section_header") {
                         SearchSectionHeader(
-                            title = stringResource(R.string.search_videos),
-                            actionLabel = if (results.videos.size > 3) "More" else null,
+                            title = tr("nav-videos"),
+                            actionLabel = if (results.videos.size > 3) moreLabel else null,
                             onActionClick = { onSelectFilter(SearchCategoryFilter.VIDEOS) },
                         )
                     }
                     itemsIndexed(
                         items = results.videos.take(3),
                         key = { index, video -> "top_video_${index}_${video.id}" },
+                        contentType = { _, _ -> "track_row" },
                     ) { _, video ->
                         YtmTrackRow(
                             track = video,
                             isPlayingTrack = video.id == currentTrackId,
+                            isDownloaded = video.id in downloadedIds,
+                            downloadProgress = downloadProgressById[video.id],
                             onClick = { onSingleTrackClick(video) },
                             onMoreClick = { onTrackMoreClick(video) },
                         )
@@ -558,14 +579,14 @@ private fun CategorizedSearchResultsContent(
 
                 // 4. Artists horizontal LazyRow (circular photos)
                 if (results.artists.isNotEmpty()) {
-                    item(key = "artists_header") {
+                    item(key = "artists_header", contentType = "section_header") {
                         SearchSectionHeader(
-                            title = stringResource(R.string.search_artists),
-                            actionLabel = if (results.artists.size > 6) "More" else null,
+                            title = tr("nav-artists"),
+                            actionLabel = if (results.artists.size > 6) moreLabel else null,
                             onActionClick = { onSelectFilter(SearchCategoryFilter.ARTISTS) },
                         )
                     }
-                    item(key = "artists_shelf") {
+                    item(key = "artists_shelf", contentType = "carousel_shelf") {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -573,6 +594,7 @@ private fun CategorizedSearchResultsContent(
                             items(
                                 items = results.artists.take(12),
                                 key = { "shelf_artist_${it.browseId}" },
+                                contentType = { "artist_card" },
                             ) { artist ->
                                 ArtistCarouselCard(
                                     artist = artist,
@@ -586,14 +608,14 @@ private fun CategorizedSearchResultsContent(
 
                 // 5. Albums horizontal LazyRow (square covers)
                 if (results.albums.isNotEmpty()) {
-                    item(key = "albums_header") {
+                    item(key = "albums_header", contentType = "section_header") {
                         SearchSectionHeader(
-                            title = stringResource(R.string.search_albums),
-                            actionLabel = if (results.albums.size > 6) "More" else null,
+                            title = tr("nav-albums"),
+                            actionLabel = if (results.albums.size > 6) moreLabel else null,
                             onActionClick = { onSelectFilter(SearchCategoryFilter.ALBUMS) },
                         )
                     }
-                    item(key = "albums_shelf") {
+                    item(key = "albums_shelf", contentType = "carousel_shelf") {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -601,6 +623,7 @@ private fun CategorizedSearchResultsContent(
                             items(
                                 items = results.albums.take(12),
                                 key = { "shelf_album_${it.browseId}" },
+                                contentType = { "album_card" },
                             ) { album ->
                                 MediaSquareCarouselCard(
                                     title = album.title,
@@ -616,14 +639,14 @@ private fun CategorizedSearchResultsContent(
 
                 // 6. Playlists horizontal LazyRow (square covers)
                 if (results.playlists.isNotEmpty()) {
-                    item(key = "playlists_header") {
+                    item(key = "playlists_header", contentType = "section_header") {
                         SearchSectionHeader(
-                            title = stringResource(R.string.search_playlists),
-                            actionLabel = if (results.playlists.size > 6) "More" else null,
+                            title = tr("nav-playlists"),
+                            actionLabel = if (results.playlists.size > 6) moreLabel else null,
                             onActionClick = { onSelectFilter(SearchCategoryFilter.PLAYLISTS) },
                         )
                     }
-                    item(key = "playlists_shelf") {
+                    item(key = "playlists_shelf", contentType = "carousel_shelf") {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -631,6 +654,7 @@ private fun CategorizedSearchResultsContent(
                             items(
                                 items = results.playlists.take(12),
                                 key = { "shelf_playlist_${it.browseId}" },
+                                contentType = { "playlist_card" },
                             ) { playlist ->
                                 MediaSquareCarouselCard(
                                     title = playlist.title,
@@ -754,7 +778,7 @@ private fun TopResultCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(if (isSong) R.string.play else R.string.shuffle),
+                            text = tr(if (isSong) "ui-play" else "ui-shuffle"),
                             color = YtmColors.Black,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -784,7 +808,7 @@ private fun TopResultCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(if (isSong) R.string.radio else R.string.play),
+                            text = tr(if (isSong) "ui-radio" else "ui-play"),
                             color = YtmColors.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -846,7 +870,7 @@ private fun TopResultCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = stringResource(R.string.more_options),
+                                contentDescription = tr("ui-more-options"),
                                 tint = YtmColors.TextSecondary,
                                 modifier = Modifier.size(19.dp),
                             )
@@ -861,9 +885,9 @@ private fun TopResultCard(
 @Composable
 fun SearchSectionHeader(
     title: String,
+    modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
@@ -1108,14 +1132,14 @@ private fun IdleSearchHistoryContent(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = stringResource(R.string.search_empty_title),
+                    text = tr("mobile-search-empty-title"),
                     color = YtmColors.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = stringResource(R.string.search_empty_subtitle),
+                    text = tr("mobile-search-empty-subtitle"),
                     color = YtmColors.TextSecondary,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
@@ -1130,9 +1154,9 @@ private fun IdleSearchHistoryContent(
         contentPadding = PaddingValues(bottom = bottomContentPadding),
     ) {
         if (recentTracks.isNotEmpty()) {
-            item(key = "recent_header") {
+            item(key = "recent_header", contentType = "section_header") {
                 Text(
-                    text = stringResource(R.string.recent_searches),
+                    text = tr("mobile-recent-searches"),
                     color = YtmColors.TextSecondary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -1144,7 +1168,7 @@ private fun IdleSearchHistoryContent(
                     ),
                 )
             }
-            item(key = "recent_carousel") {
+            item(key = "recent_carousel", contentType = "recent_carousel") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1152,6 +1176,7 @@ private fun IdleSearchHistoryContent(
                     itemsIndexed(
                         items = recentTracks.take(10),
                         key = { idx, track -> "recent_${idx}_${track.id}" },
+                        contentType = { _, _ -> "recent_track_card" },
                     ) { _, track ->
                         Column(
                             modifier = Modifier
@@ -1182,7 +1207,7 @@ private fun IdleSearchHistoryContent(
         }
 
         if (history.isNotEmpty()) {
-            item(key = "history_controls") {
+            item(key = "history_controls", contentType = "history_controls") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1190,14 +1215,14 @@ private fun IdleSearchHistoryContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Search history",
+                        text = tr("mobile-search-history"),
                         color = YtmColors.TextSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = stringResource(R.string.clear_history),
+                        text = tr("settings-clear"),
                         color = YtmColors.TextSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -1212,6 +1237,7 @@ private fun IdleSearchHistoryContent(
             items(
                 items = history,
                 key = { query -> "hist_$query" },
+                contentType = { "history_row" },
             ) { query ->
                 SearchHistoryRow(
                     query = query,
@@ -1261,7 +1287,7 @@ private fun SearchHistoryRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.remove_history),
+                contentDescription = tr("nav-remove-recent-search"),
                 tint = YtmColors.TextMuted,
                 modifier = Modifier.size(18.dp),
             )
@@ -1272,7 +1298,7 @@ private fun SearchHistoryRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.NorthWest,
-                contentDescription = stringResource(R.string.fill_search),
+                contentDescription = tr("settings-search"),
                 tint = YtmColors.TextSecondary,
                 modifier = Modifier.size(20.dp),
             )

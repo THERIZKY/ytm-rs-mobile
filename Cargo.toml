@@ -121,13 +121,14 @@ cpal = "0.18.2"
 libc = "0.2"
 
 [profile.release]
-opt-level = 3
-lto = "fat"
+opt-level = "z"
+lto = true
 codegen-units = 1
 strip = true
 # Unwind, not abort: a panic while handling one request (in a library or a parser)
 # must fail that request, not close the app.
 panic = "unwind"
+
 
 # Keep debug builds usable: optimize dependencies (decoders, egui) even in dev.
 [profile.dev.package."*"]
@@ -167,3 +168,4 @@ winresource = "0.1.31"
 epaint = { path = "vendor/epaint" }
 souvlaki = { path = "vendor/souvlaki" }
 winit = { path = "vendor/winit" }
+

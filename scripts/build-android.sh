@@ -8,6 +8,8 @@ cd "${ROOT_DIR}"
 CARGO_FLAGS=()
 if [[ "${1:-}" == "--release" ]]; then
   CARGO_FLAGS+=(--release)
+  # Preserve .symtab UniFFI metadata so uniffi-bindgen can inspect the release .so while keeping opt/LTO.
+  export CARGO_PROFILE_RELEASE_STRIP=false
 fi
 
 JNILIBS_DIR="android/app/src/main/jniLibs"

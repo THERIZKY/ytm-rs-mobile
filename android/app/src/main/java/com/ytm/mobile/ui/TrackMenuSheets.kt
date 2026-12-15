@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BedtimeOff
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -54,17 +53,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ytm.mobile.R
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ytm.mobile.data.LocalPlaylist
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.playback.SleepTimerState
 import com.ytm.mobile.ui.theme.YtmColors
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,7 +99,6 @@ fun TrackActionBottomSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp),
         ) {
-            // Header with cover art, track title & artist
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -125,7 +123,7 @@ fun TrackActionBottomSheet(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = track.artistLine.ifBlank { "Unknown artist" },
+                        text = track.artistLine.ifBlank { tr("mobile-unknown-artist") },
                         color = YtmColors.TextSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -139,7 +137,7 @@ fun TrackActionBottomSheet(
 
             TrackMenuActionRow(
                 icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                label = stringResource(R.string.play_next),
+                label = tr("player-play-next"),
                 onClick = {
                     onPlayNext()
                     onDismiss()
@@ -147,7 +145,7 @@ fun TrackActionBottomSheet(
             )
             TrackMenuActionRow(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                label = stringResource(R.string.add_to_queue),
+                label = tr("ui-add-queue"),
                 onClick = {
                     onAddToQueue()
                     onDismiss()
@@ -155,7 +153,7 @@ fun TrackActionBottomSheet(
             )
             TrackMenuActionRow(
                 icon = if (isLiked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
-                label = stringResource(if (isLiked) R.string.remove_from_liked else R.string.like_song),
+                label = tr(if (isLiked) "ui-unlike" else "ui-like-song"),
                 onClick = {
                     onToggleLike()
                     onDismiss()
@@ -163,13 +161,12 @@ fun TrackActionBottomSheet(
             )
             TrackMenuActionRow(
                 icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                label = stringResource(R.string.save_to_playlist),
+                label = tr("ui-add-playlist"),
                 onClick = {
                     onDismiss()
                     onSaveToPlaylist()
                 },
             )
-            // Download / Cancel Download / Remove Download action
             when {
                 downloadProgress != null -> {
                     Row(
@@ -192,7 +189,7 @@ fun TrackActionBottomSheet(
                         )
                         Spacer(modifier = Modifier.width(18.dp))
                         Text(
-                            text = "${stringResource(R.string.cancel_download)} (${(downloadProgress * 100).toInt()}%)",
+                            text = "${tr("ui-cancel-download")} (${(downloadProgress * 100).toInt()}%)",
                             color = YtmColors.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
@@ -203,7 +200,7 @@ fun TrackActionBottomSheet(
                 isDownloaded -> {
                     TrackMenuActionRow(
                         icon = Icons.Rounded.DownloadDone,
-                        label = stringResource(R.string.remove_download),
+                        label = tr("mobile-remove-download"),
                         onClick = {
                             onRemoveDownloadClick()
                             onDismiss()
@@ -214,7 +211,7 @@ fun TrackActionBottomSheet(
                 else -> {
                     TrackMenuActionRow(
                         icon = Icons.Rounded.Download,
-                        label = stringResource(R.string.download),
+                        label = tr("settings-download"),
                         onClick = {
                             onDownloadClick()
                             onDismiss()
@@ -225,7 +222,7 @@ fun TrackActionBottomSheet(
             if (onOpenSleepTimer != null) {
                 TrackMenuActionRow(
                     icon = Icons.Rounded.Bedtime,
-                    label = stringResource(R.string.sleep_timer),
+                    label = tr("player-sleep-timer"),
                     onClick = {
                         onDismiss()
                         onOpenSleepTimer()
@@ -235,7 +232,7 @@ fun TrackActionBottomSheet(
             if (track.artistLine.isNotBlank() || !track.artistBrowseId.isNullOrBlank()) {
                 TrackMenuActionRow(
                     icon = Icons.Rounded.Person,
-                    label = stringResource(R.string.go_to_artist),
+                    label = tr("player-go-to-artist"),
                     onClick = {
                         onDismiss()
                         onGoToArtist()
@@ -245,7 +242,7 @@ fun TrackActionBottomSheet(
             if (canRemoveFromPlaylist && onRemoveFromPlaylist != null) {
                 TrackMenuActionRow(
                     icon = Icons.Rounded.DeleteOutline,
-                    label = stringResource(R.string.remove_from_playlist),
+                    label = tr("ui-remove-playlist"),
                     tint = Color(0xFFFF8A8A),
                     onClick = {
                         onRemoveFromPlaylist()
@@ -320,7 +317,7 @@ fun SaveToPlaylistBottomSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.save_to_playlist),
+                        text = tr("ui-add-playlist"),
                         color = YtmColors.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -353,7 +350,7 @@ fun SaveToPlaylistBottomSheet(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = stringResource(R.string.new_playlist_title),
+                            text = tr("ui-new-playlist"),
                             color = YtmColors.Black,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -372,7 +369,7 @@ fun SaveToPlaylistBottomSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "No playlists yet. Tap \"New playlist\" to create one.",
+                        text = tr("mobile-no-playlists-hint"),
                         color = YtmColors.TextSecondary,
                         fontSize = 14.sp,
                     )
@@ -427,9 +424,8 @@ fun SaveToPlaylistBottomSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val count = playlist.tracks.size
                             Text(
-                                text = if (count == 1) "1 song" else "$count songs",
+                                text = trPlural("status-songs", playlist.tracks.size),
                                 color = YtmColors.TextSecondary,
                                 fontSize = 12.sp,
                             )
@@ -464,7 +460,7 @@ fun CreatePlaylistDialog(
         textContentColor = YtmColors.White,
         title = {
             Text(
-                text = stringResource(R.string.new_playlist_title),
+                text = tr("ui-new-playlist"),
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -476,7 +472,7 @@ fun CreatePlaylistDialog(
                 singleLine = true,
                 placeholder = {
                     Text(
-                        text = stringResource(R.string.playlist_name_hint),
+                        text = tr("dialog-playlist-name"),
                         color = YtmColors.TextMuted,
                     )
                 },
@@ -503,7 +499,7 @@ fun CreatePlaylistDialog(
                 color = if (name.isNotBlank()) YtmColors.White else Color(0xFF444444),
             ) {
                 Text(
-                    text = stringResource(R.string.create),
+                    text = tr("ui-create"),
                     color = if (name.isNotBlank()) YtmColors.Black else Color(0xFF999999),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -514,7 +510,7 @@ fun CreatePlaylistDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(
-                    text = stringResource(R.string.cancel),
+                    text = tr("ui-cancel"),
                     color = YtmColors.TextSecondary,
                 )
             }
@@ -525,12 +521,13 @@ fun CreatePlaylistDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SleepTimerBottomSheet(
-    sleepTimerState: SleepTimerState,
+    sleepTimerFlow: StateFlow<SleepTimerState>,
     onDismiss: () -> Unit,
     onSelectMinutes: (Int) -> Unit,
     onSelectEndOfTrack: () -> Unit,
     onTurnOff: () -> Unit,
 ) {
+    val sleepTimerState by sleepTimerFlow.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCustomDialog by remember { mutableStateOf(false) }
 
@@ -561,15 +558,15 @@ fun SleepTimerBottomSheet(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = stringResource(R.string.sleep_timer),
+                    text = tr("player-sleep-timer"),
                     color = YtmColors.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                val statusBadge = when (sleepTimerState) {
-                    is SleepTimerState.Countdown -> "${formatDurationMs(sleepTimerState.remainingMs)} left"
-                    SleepTimerState.EndOfTrack -> stringResource(R.string.sleep_timer_end_of_track)
+                val statusBadge = when (val st = sleepTimerState) {
+                    is SleepTimerState.Countdown -> tr("mobile-sleep-left", "time" to formatDurationMs(st.remainingMs))
+                    SleepTimerState.EndOfTrack -> tr("player-sleep-song-end")
                     SleepTimerState.Off -> null
                 }
                 if (statusBadge != null) {
@@ -594,7 +591,7 @@ fun SleepTimerBottomSheet(
             listOf(15, 30, 45, 60).forEach { minutes ->
                 TrackMenuActionRow(
                     icon = Icons.Rounded.Timer,
-                    label = "$minutes minutes",
+                    label = tr("mobile-sleep-minutes-long", "minutes" to minutes),
                     onClick = {
                         onSelectMinutes(minutes)
                         onDismiss()
@@ -604,7 +601,7 @@ fun SleepTimerBottomSheet(
 
             TrackMenuActionRow(
                 icon = Icons.Rounded.MusicNote,
-                label = stringResource(R.string.sleep_timer_end_of_track),
+                label = tr("player-sleep-song-end"),
                 onClick = {
                     onSelectEndOfTrack()
                     onDismiss()
@@ -613,7 +610,7 @@ fun SleepTimerBottomSheet(
 
             TrackMenuActionRow(
                 icon = Icons.Rounded.Add,
-                label = stringResource(R.string.sleep_timer_custom),
+                label = tr("mobile-sleep-custom"),
                 onClick = { showCustomDialog = true },
             )
 
@@ -625,7 +622,7 @@ fun SleepTimerBottomSheet(
                 )
                 TrackMenuActionRow(
                     icon = Icons.Rounded.BedtimeOff,
-                    label = stringResource(R.string.sleep_timer_turn_off),
+                    label = tr("mobile-sleep-turn-off"),
                     tint = Color(0xFFFF8A8A),
                     onClick = {
                         onTurnOff()
@@ -647,7 +644,7 @@ fun SleepTimerBottomSheet(
             textContentColor = YtmColors.White,
             title = {
                 Text(
-                    text = stringResource(R.string.sleep_timer),
+                    text = tr("player-sleep-timer"),
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -664,7 +661,7 @@ fun SleepTimerBottomSheet(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     placeholder = {
                         Text(
-                            text = stringResource(R.string.sleep_timer_minutes_hint),
+                            text = tr("mobile-sleep-minutes-hint"),
                             color = YtmColors.TextMuted,
                         )
                     },
@@ -691,7 +688,7 @@ fun SleepTimerBottomSheet(
                     color = if (parsed != null) YtmColors.White else Color(0xFF444444),
                 ) {
                     Text(
-                        text = stringResource(R.string.set_timer),
+                        text = tr("mobile-sleep-set-timer"),
                         color = if (parsed != null) YtmColors.Black else Color(0xFF999999),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -702,7 +699,7 @@ fun SleepTimerBottomSheet(
             dismissButton = {
                 TextButton(onClick = { showCustomDialog = false }) {
                     Text(
-                        text = stringResource(R.string.cancel),
+                        text = tr("ui-cancel"),
                         color = YtmColors.TextSecondary,
                     )
                 }

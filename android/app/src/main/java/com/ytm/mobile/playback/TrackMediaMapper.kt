@@ -2,9 +2,11 @@ package com.ytm.mobile.playback
 
 import android.net.Uri
 import android.os.Bundle
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import com.ytm.mobile.data.AudioQualityPref
 import com.ytm.mobile.data.DownloadedTrack
 import com.ytm.mobile.ffi.FfiStreamInfo
@@ -16,6 +18,7 @@ object TrackMediaMapper {
     const val EXTRA_USER_AGENT = "com.ytm.mobile.extra.USER_AGENT"
     const val EXTRA_STREAM_KIND = "com.ytm.mobile.extra.STREAM_KIND"
 
+    @OptIn(UnstableApi::class)
     fun toMediaItem(
         track: FfiTrack,
         stream: FfiStreamInfo,

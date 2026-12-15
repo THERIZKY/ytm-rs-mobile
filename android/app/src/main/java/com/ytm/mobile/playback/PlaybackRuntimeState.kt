@@ -1,16 +1,19 @@
 package com.ytm.mobile.playback
 
-import androidx.media3.common.C
+import android.media.AudioManager
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+@Immutable
 sealed interface SleepTimerState {
     data object Off : SleepTimerState
     data class Countdown(val remainingMs: Long, val totalMs: Long) : SleepTimerState
     data object EndOfTrack : SleepTimerState
 }
 
+@Immutable
 data class EqualizerState(
     val available: Boolean = false,
     val enabled: Boolean = false,
@@ -28,7 +31,7 @@ data class EqualizerState(
  * and internal 5-band Equalizer hardware capabilities).
  */
 object PlaybackRuntimeState {
-    private val _audioSessionId = MutableStateFlow(C.AUDIO_SESSION_ID_UNSET)
+    private val _audioSessionId = MutableStateFlow(AudioManager.AUDIO_SESSION_ID_GENERATE)
     val audioSessionId: StateFlow<Int> = _audioSessionId.asStateFlow()
 
     private val _sleepTimer = MutableStateFlow<SleepTimerState>(SleepTimerState.Off)

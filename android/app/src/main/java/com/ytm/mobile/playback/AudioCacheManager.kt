@@ -127,7 +127,7 @@ object AudioCacheManager {
             evictCache(cache, requiredSpace = 0L)
         }
 
-        override fun requiresCacheSpanTouch(): Boolean = true
+        override fun requiresCacheSpanTouches(): Boolean = true
 
         override fun onCacheInitialized() = Unit
 

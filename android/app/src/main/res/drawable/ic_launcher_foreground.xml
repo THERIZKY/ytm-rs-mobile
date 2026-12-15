@@ -4,10 +4,13 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FF3B5C"
-        android:pathData="M54,24A30,30 0,1 1,54 84A30,30 0,1 1,54 24z" />
+    <!-- Crisp white ring strictly inside 72dp/66dp adaptive safe zone (r=25dp, thickness=3.5dp) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M46,40L70,54L46,68Z" />
+        android:fillType="evenOdd"
+        android:pathData="M54,29A25,25 0,1 1,54 79A25,25 0,1 1,54 29ZM54,32.5A21.5,21.5 0,1 0,54 75.5A21.5,21.5 0,1 0,54 32.5Z" />
+    <!-- Optically centered white Play triangle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47,42L68,54L47,66Z" />
 </vector>

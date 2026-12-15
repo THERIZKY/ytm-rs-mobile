@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -103,22 +102,20 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import com.ytm.mobile.R
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.playback.QueueState
 import com.ytm.mobile.playback.SleepTimerState
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 internal val PlayerSheetSpring = spring<Float>(
     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -126,12 +123,14 @@ internal val PlayerSheetSpring = spring<Float>(
 )
 
 /**
- * Unified gesture-driven Full Now Playing screen + morphing Up Next / Lyrics HorizontalPager sheet
- * matching YouTube Music Mobile:
- * - Swipe DOWN on Full Now Playing -> collapses smoothly back into Mini-Player
- * - Swipe UP from bottom handle/tab area -> expands Up Next / Lyrics sheet
- * - Swipe DOWN on sheet header/handle or when inner list is scrolled to top -> collapses sheet
- * - HorizontalPager (0 = UP NEXT, 1 = LYRICS) synced with sliding indicator TabRow
+ * Unified 120 FPS gesture-driven Full Now Playing screen + morphing Up Next / Lyrics HorizontalPager sheet.
+ *
+ * Performance optimizations:
+ * - Uses `Modifier.graphicsLayer { translationY = ...; translationX = ... }` for all swipe
+ *   translations so finger drags never trigger relayout passes.
+ * - High-frequency [positionMsFlow] and [sleepTimerFlow] are collected strictly in leaf widgets
+ *   ([YtmSeekBar], [SkipPreviousIconButton], [SleepTimerBanner], [SleepTimerActionPill], and
+ *   [KaraokeLyricsContent]).
  */
 @Composable
 fun NowPlayingScreen(
@@ -141,13 +140,13 @@ fun NowPlayingScreen(
     lyricsState: LyricsUiState,
     isPlaying: Boolean,
     isLoading: Boolean,
-    positionMs: Long,
+    positionMsFlow: StateFlow<Long>,
     durationMs: Long,
     repeatOneEnabled: Boolean,
     isLiked: Boolean,
     isDownloaded: Boolean,
     downloadProgress: Float?,
-    sleepTimerState: SleepTimerState,
+    sleepTimerFlow: StateFlow<SleepTimerState>,
     hasLyrics: Boolean,
     isDrawerExpandedState: Boolean,
     drawerTab: Int,
@@ -199,6 +198,9 @@ fun NowPlayingScreen(
         animationSpec = tween(durationMillis = 450),
         label = "drawerSheetBg",
     )
+    val backgroundBrush = remember(bgTop, bgMiddle, bgBottom) {
+        Brush.verticalGradient(0f to bgTop, 0.52f to bgMiddle, 1f to bgBottom)
+    }
 
     val pagerState = rememberPagerState(
         initialPage = drawerTab.coerceIn(0, 1),
@@ -360,24 +362,17 @@ fun NowPlayingScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .offset {
-                    val y = ((1f - playerExpandProgress.value) * screenHeightPx).roundToInt()
-                    IntOffset(0, y)
+                .graphicsLayer {
+                    translationY = (1f - playerExpandProgress.value) * screenHeightPx
                 }
-                .background(
-                    Brush.verticalGradient(
-                        0f to bgTop,
-                        0.52f to bgMiddle,
-                        1f to bgBottom,
-                    ),
-                )
+                .background(backgroundBrush)
                 .clickable(
                     interactionSource = bgInteractionSource,
                     indication = null,
                     onClick = {},
                 ),
         ) {
-            // Layer 1: Full-screen Player artwork & transport controls (vertical drag collapses to Mini-Player)
+            // Layer 1: Full-screen Player artwork & transport controls (GPU transform, zero relayout)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -403,13 +398,13 @@ fun NowPlayingScreen(
                     hasNext = queue.hasNext,
                     isPlaying = isPlaying,
                     isLoading = isLoading,
-                    positionMs = positionMs,
+                    positionMsFlow = positionMsFlow,
                     durationMs = durationMs,
                     repeatOneEnabled = repeatOneEnabled,
                     isLiked = isLiked,
                     isDownloaded = isDownloaded,
                     downloadProgress = downloadProgress,
-                    sleepTimerState = sleepTimerState,
+                    sleepTimerFlow = sleepTimerFlow,
                     hasLyrics = hasLyrics,
                     onDismiss = onDismiss,
                     onOpenLyrics = { onOpenDrawerTab(1) },
@@ -429,7 +424,7 @@ fun NowPlayingScreen(
                 )
             }
 
-            // Layer 2: Compact Top Mini-Player Strip (fades in when drawer expands; tap or drag down collapses drawer)
+            // Layer 2: Compact Top Mini-Player Strip (fades in smoothly as drawer expands)
             if (showCompactTopBar) {
                 Row(
                     modifier = Modifier
@@ -468,7 +463,7 @@ fun NowPlayingScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = track.artistLine.ifBlank { "Unknown artist" },
+                            text = track.artistLine.ifBlank { tr("mobile-unknown-artist") },
                             color = Color(0xB8FFFFFF),
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -485,7 +480,7 @@ fun NowPlayingScreen(
                         } else {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
+                                contentDescription = tr(if (isPlaying) "ui-pause" else "ui-play"),
                                 tint = YtmColors.White,
                                 modifier = Modifier.size(28.dp),
                             )
@@ -494,21 +489,24 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Layer 3: Morphing Up Next / Lyrics Sheet with synced HorizontalPager
-            val drawerSurfaceColor = lerp(
-                Color(0x1EFFFFFF),
-                sheetBg,
-                (drawerExpandProgress.value * 1.55f).coerceIn(0f, 1f),
-            )
+            // Layer 3: Morphing Up Next / Lyrics Sheet positioned via GPU graphicsLayer (zero relayout!)
+            val drawerSurfaceColor by remember(sheetBg) {
+                derivedStateOf {
+                    lerp(
+                        Color(0x1EFFFFFF),
+                        sheetBg,
+                        (drawerExpandProgress.value * 1.55f).coerceIn(0f, 1f),
+                    )
+                }
+            }
 
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(drawerExpandedHeightDp)
-                    .offset {
+                    .graphicsLayer {
                         val p = drawerExpandProgress.value.coerceIn(0f, 1f)
-                        val y = collapsedDrawerTopPx + (expandedDrawerTopPx - collapsedDrawerTopPx) * p
-                        IntOffset(0, y.roundToInt())
+                        translationY = collapsedDrawerTopPx + (expandedDrawerTopPx - collapsedDrawerTopPx) * p
                     },
                 shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
                 color = drawerSurfaceColor,
@@ -518,11 +516,11 @@ fun NowPlayingScreen(
                         .fillMaxSize()
                         .navigationBarsPadding(),
                 ) {
-                    // Draggable handle + synced UP NEXT | LYRICS tab header
                     DrawerHeaderTabBar(
-                        pagerPosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                            .coerceIn(0f, 1f),
-                        drawerProgress = drawerExpandProgress.value.coerceIn(0f, 1f),
+                        pagerPositionProvider = {
+                            (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                        },
+                        drawerProgressProvider = { drawerExpandProgress.value.coerceIn(0f, 1f) },
                         onTabClick = { targetTab ->
                             if (drawerExpandProgress.value < 0.5f) {
                                 onOpenDrawerTab(targetTab)
@@ -545,7 +543,6 @@ fun NowPlayingScreen(
                         ),
                     )
 
-                    // HorizontalPager body (Page 0 = UP NEXT, Page 1 = 3-Layer Karaoke LYRICS)
                     if (showPagerBody) {
                         Box(
                             modifier = Modifier
@@ -574,7 +571,7 @@ fun NowPlayingScreen(
                                         isVisible = isKaraokeVisible,
                                         isPlaying = isPlaying,
                                         isLoadingPlayback = isLoading,
-                                        positionMs = positionMs,
+                                        positionMsFlow = positionMsFlow,
                                         durationMs = durationMs,
                                         hasPrevious = queue.hasPrevious,
                                         hasNext = queue.hasNext,
@@ -596,12 +593,14 @@ fun NowPlayingScreen(
 
 @Composable
 private fun DrawerHeaderTabBar(
-    pagerPosition: Float,
-    drawerProgress: Float,
+    pagerPositionProvider: () -> Float,
+    drawerProgressProvider: () -> Float,
     onTabClick: (Int) -> Unit,
     onHandleClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val pagerPosition = pagerPositionProvider()
+    val drawerProgress = drawerProgressProvider()
     val upNextActiveWeight = (1f - pagerPosition).coerceIn(0f, 1f)
     val lyricsActiveWeight = pagerPosition.coerceIn(0f, 1f)
 
@@ -622,7 +621,6 @@ private fun DrawerHeaderTabBar(
             .padding(top = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Drag handle pill
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -643,7 +641,6 @@ private fun DrawerHeaderTabBar(
             )
         }
 
-        // UP NEXT | LYRICS synchronized tabs
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -659,7 +656,7 @@ private fun DrawerHeaderTabBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = stringResource(R.string.up_next).uppercase(),
+                    text = tr("ui-up-next").uppercase(),
                     color = upNextColor,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
@@ -675,7 +672,7 @@ private fun DrawerHeaderTabBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = stringResource(R.string.lyrics).uppercase(),
+                    text = tr("settings-lyrics").uppercase(),
                     color = lyricsColor,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
@@ -684,23 +681,26 @@ private fun DrawerHeaderTabBar(
             }
         }
 
-        // Smooth sliding underline indicator tracking HorizontalPager offset directly
+        // Smooth GPU sliding underline indicator tracking HorizontalPager offset directly
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .height(2.dp)
-                .graphicsLayer { alpha = drawerProgress },
+                .graphicsLayer { alpha = drawerProgressProvider() },
         ) {
-            val halfWidth = maxWidth / 2f
-            val indicatorWidth = halfWidth * 0.62f
-            val centerMargin = (halfWidth - indicatorWidth) / 2f
-            val offsetX = centerMargin + halfWidth * pagerPosition
+            val density = LocalDensity.current
+            val halfWidthDp = maxWidth / 2f
+            val indicatorWidthDp = halfWidthDp * 0.62f
+            val halfWidthPx = with(density) { halfWidthDp.toPx() }
+            val centerMarginPx = with(density) { ((halfWidthDp - indicatorWidthDp) / 2f).toPx() }
 
             Box(
                 modifier = Modifier
-                    .offset(x = offsetX)
-                    .width(indicatorWidth)
+                    .graphicsLayer {
+                        translationX = centerMarginPx + halfWidthPx * pagerPositionProvider()
+                    }
+                    .width(indicatorWidthDp)
                     .height(2.dp)
                     .clip(RoundedCornerShape(1.dp))
                     .background(YtmColors.White),
@@ -718,7 +718,7 @@ private fun UpNextQueuePage(
     onSelectQueueIndex: (Int) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        val songCountLabel = if (queue.tracks.size == 1) "1 song" else "${queue.tracks.size} songs"
+        val songCountLabel = trPlural("status-songs", queue.tracks.size)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -757,7 +757,7 @@ private fun UpNextQueuePage(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = stringResource(R.string.shuffle),
+                        text = tr("ui-shuffle"),
                         color = YtmColors.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -773,6 +773,7 @@ private fun UpNextQueuePage(
             itemsIndexed(
                 items = queue.tracks,
                 key = { index, item -> "q_${index}_${item.id}" },
+                contentType = { _, _ -> "queue_track_row" },
             ) { index, item ->
                 val isCurrent = index == queue.currentIndex
                 YtmTrackRow(
@@ -794,7 +795,7 @@ private fun UpNextQueuePage(
             }
 
             if (queue.isLoadingRadio) {
-                item(key = "loading_radio_footer") {
+                item(key = "loading_radio_footer", contentType = "loading_radio_footer") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -808,7 +809,7 @@ private fun UpNextQueuePage(
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = stringResource(R.string.loading_radio_mix),
+                            text = tr("mobile-loading-radio"),
                             color = Color(0x99FFFFFF),
                             fontSize = 13.sp,
                         )
@@ -826,13 +827,13 @@ private fun PlayerMainContent(
     hasNext: Boolean,
     isPlaying: Boolean,
     isLoading: Boolean,
-    positionMs: Long,
+    positionMsFlow: StateFlow<Long>,
     durationMs: Long,
     repeatOneEnabled: Boolean,
     isLiked: Boolean,
     isDownloaded: Boolean,
     downloadProgress: Float?,
-    sleepTimerState: SleepTimerState,
+    sleepTimerFlow: StateFlow<SleepTimerState>,
     hasLyrics: Boolean,
     onDismiss: () -> Unit,
     onOpenLyrics: () -> Unit,
@@ -859,6 +860,11 @@ private fun PlayerMainContent(
         ),
         label = "artworkScale",
     )
+    val heroArtworkRequest = rememberSizedImageRequest(
+        imageUrl = track.thumbnailUrl,
+        targetSizePx = 768,
+        crossfadeMs = 150,
+    )
 
     Column(
         modifier = Modifier
@@ -866,7 +872,7 @@ private fun PlayerMainContent(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Top bar matching PLAYER.jpg: down chevron | Song/Video pill | Cast, Sparkle, More
+        // Top bar: down chevron | Song/Video pill | Cast, Sparkle, More
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -877,7 +883,7 @@ private fun PlayerMainContent(
             IconButton(onClick = onDismiss) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = stringResource(R.string.close),
+                    contentDescription = tr("ui-close"),
                     tint = YtmColors.White,
                     modifier = Modifier.size(30.dp),
                 )
@@ -885,7 +891,6 @@ private fun PlayerMainContent(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // Song | Video pill toggle
             Surface(
                 shape = RoundedCornerShape(50),
                 color = Color(0x36000000),
@@ -905,13 +910,13 @@ private fun PlayerMainContent(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.Headphones,
-                                contentDescription = stringResource(R.string.tab_song),
+                                contentDescription = tr("ui-song"),
                                 tint = if (songModeSelected) YtmColors.White else Color(0xAAFFFFFF),
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = stringResource(R.string.tab_song),
+                                text = tr("ui-song"),
                                 color = if (songModeSelected) YtmColors.White else Color(0xAAFFFFFF),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -928,7 +933,7 @@ private fun PlayerMainContent(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayCircleOutline,
-                            contentDescription = stringResource(R.string.tab_video),
+                            contentDescription = tr("ui-video"),
                             tint = if (!songModeSelected) YtmColors.White else Color(0xAAFFFFFF),
                             modifier = Modifier.size(17.dp),
                         )
@@ -941,7 +946,7 @@ private fun PlayerMainContent(
             IconButton(onClick = {}) {
                 Icon(
                     imageVector = Icons.Rounded.Cast,
-                    contentDescription = stringResource(R.string.cast),
+                    contentDescription = tr("mobile-cast"),
                     tint = YtmColors.White,
                     modifier = Modifier.size(21.dp),
                 )
@@ -949,7 +954,7 @@ private fun PlayerMainContent(
             IconButton(onClick = onOpenLyrics) {
                 Icon(
                     imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = stringResource(R.string.lyrics),
+                    contentDescription = tr("settings-lyrics"),
                     tint = YtmColors.White,
                     modifier = Modifier.size(21.dp),
                 )
@@ -957,52 +962,18 @@ private fun PlayerMainContent(
             IconButton(onClick = onOpenTrackMenu) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = stringResource(R.string.more_options),
+                    contentDescription = tr("ui-more-options"),
                     tint = YtmColors.White,
                     modifier = Modifier.size(22.dp),
                 )
             }
         }
 
-        // Live Sleep Timer countdown banner when active
-        if (sleepTimerState != SleepTimerState.Off) {
-            val timerLabel = when (sleepTimerState) {
-                is SleepTimerState.Countdown -> "Sleep timer • ${formatDurationMs(sleepTimerState.remainingMs)}"
-                SleepTimerState.EndOfTrack -> "Sleep timer • End of track"
-                SleepTimerState.Off -> ""
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    onClick = onOpenSleepTimer,
-                    shape = RoundedCornerShape(50),
-                    color = Color(0x36000000),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bedtime,
-                            contentDescription = null,
-                            tint = YtmColors.White,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = timerLabel,
-                            color = YtmColors.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-        }
+        // Isolated Sleep Timer countdown badge (only this tiny leaf recomposes every 500ms)
+        SleepTimerBanner(
+            sleepTimerFlow = sleepTimerFlow,
+            onOpenSleepTimer = onOpenSleepTimer,
+        )
 
         // Large centered square album artwork
         Box(
@@ -1028,9 +999,9 @@ private fun PlayerMainContent(
                     tint = YtmColors.TextMuted,
                     modifier = Modifier.size(72.dp),
                 )
-                if (!track.thumbnailUrl.isNullOrBlank()) {
+                if (heroArtworkRequest != null) {
                     AsyncImage(
-                        model = track.thumbnailUrl,
+                        model = heroArtworkRequest,
                         contentDescription = track.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -1069,7 +1040,7 @@ private fun PlayerMainContent(
             }
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = track.artistLine.ifBlank { "Unknown artist" },
+                text = track.artistLine.ifBlank { tr("mobile-unknown-artist") },
                 color = Color(0xB8FFFFFF),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Normal,
@@ -1080,7 +1051,7 @@ private fun PlayerMainContent(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Action pills row matching PLAYER.jpg: [Like | Dislike], [Lyrics], [Save]
+        // Action pills row: [Like | Dislike], [Lyrics], [Download], [Save], [Sleep Timer]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1089,15 +1060,12 @@ private fun PlayerMainContent(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Combined Like | Dislike pill
             Surface(
                 shape = RoundedCornerShape(50),
                 color = Color(0x1EFFFFFF),
                 modifier = Modifier.height(38.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(
                         modifier = Modifier
                             .clickable(onClick = onToggleLike)
@@ -1106,7 +1074,7 @@ private fun PlayerMainContent(
                     ) {
                         Icon(
                             imageVector = if (isLiked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
-                            contentDescription = stringResource(R.string.like),
+                            contentDescription = tr("ui-like"),
                             tint = YtmColors.White,
                             modifier = Modifier.size(19.dp),
                         )
@@ -1125,7 +1093,7 @@ private fun PlayerMainContent(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.ThumbDown,
-                            contentDescription = stringResource(R.string.dislike),
+                            contentDescription = tr("ui-dislike-song"),
                             tint = YtmColors.White,
                             modifier = Modifier.size(19.dp),
                         )
@@ -1133,7 +1101,6 @@ private fun PlayerMainContent(
                 }
             }
 
-            // Karaoke Lyrics pill
             Surface(
                 onClick = onOpenLyrics,
                 shape = RoundedCornerShape(50),
@@ -1152,7 +1119,7 @@ private fun PlayerMainContent(
                     )
                     Spacer(modifier = Modifier.width(7.dp))
                     Text(
-                        text = stringResource(R.string.lyrics),
+                        text = tr("settings-lyrics"),
                         color = YtmColors.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1160,7 +1127,6 @@ private fun PlayerMainContent(
                 }
             }
 
-            // Download / Progress / Downloaded pill
             Surface(
                 onClick = {
                     when {
@@ -1204,7 +1170,7 @@ private fun PlayerMainContent(
                             )
                             Spacer(modifier = Modifier.width(7.dp))
                             Text(
-                                text = stringResource(R.string.downloaded),
+                                text = tr("ui-downloaded"),
                                 color = YtmColors.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1220,7 +1186,7 @@ private fun PlayerMainContent(
                             )
                             Spacer(modifier = Modifier.width(7.dp))
                             Text(
-                                text = stringResource(R.string.download),
+                                text = tr("settings-download"),
                                 color = YtmColors.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1230,7 +1196,6 @@ private fun PlayerMainContent(
                 }
             }
 
-            // Save to playlist pill
             Surface(
                 onClick = onSaveToPlaylist,
                 shape = RoundedCornerShape(50),
@@ -1249,7 +1214,7 @@ private fun PlayerMainContent(
                     )
                     Spacer(modifier = Modifier.width(7.dp))
                     Text(
-                        text = stringResource(R.string.save),
+                        text = tr("settings-save"),
                         color = YtmColors.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1257,45 +1222,17 @@ private fun PlayerMainContent(
                 }
             }
 
-            // Sleep Timer pill
-            val timerActive = sleepTimerState != SleepTimerState.Off
-            val timerPillLabel = when (sleepTimerState) {
-                is SleepTimerState.Countdown -> formatDurationMs(sleepTimerState.remainingMs)
-                SleepTimerState.EndOfTrack -> stringResource(R.string.sleep_timer_end_of_track)
-                SleepTimerState.Off -> stringResource(R.string.sleep_timer)
-            }
-            Surface(
-                onClick = onOpenSleepTimer,
-                shape = RoundedCornerShape(50),
-                color = if (timerActive) Color(0x36FFFFFF) else Color(0x1EFFFFFF),
-                modifier = Modifier.height(38.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bedtime,
-                        contentDescription = null,
-                        tint = YtmColors.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
-                    Text(
-                        text = timerPillLabel,
-                        color = YtmColors.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
+            SleepTimerActionPill(
+                sleepTimerFlow = sleepTimerFlow,
+                onOpenSleepTimer = onOpenSleepTimer,
+            )
         }
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Slim pure white seekbar matching PLAYER.jpg
+        // Slim pure white seekbar collecting positionMsFlow strictly inside this leaf
         YtmSeekBar(
-            positionMs = positionMs,
+            positionMsFlow = positionMsFlow,
             durationMs = durationMs,
             onSeekTo = onSeekTo,
             modifier = Modifier.padding(horizontal = 24.dp),
@@ -1314,24 +1251,19 @@ private fun PlayerMainContent(
             IconButton(onClick = onShuffleQueue) {
                 Icon(
                     imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = stringResource(R.string.shuffle),
+                    contentDescription = tr("ui-shuffle"),
                     tint = Color(0xCCFFFFFF),
                     modifier = Modifier.size(23.dp),
                 )
             }
 
-            IconButton(
+            SkipPreviousIconButton(
+                hasPrevious = hasPrevious,
+                positionMsFlow = positionMsFlow,
+                iconSizeDp = 36,
                 onClick = onSkipPrevious,
-                enabled = hasPrevious || positionMs > 3_000L,
                 modifier = Modifier.size(52.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = stringResource(R.string.previous_track),
-                    tint = if (hasPrevious || positionMs > 3_000L) YtmColors.White else Color(0x55FFFFFF),
-                    modifier = Modifier.size(36.dp),
-                )
-            }
+            )
 
             Box(
                 modifier = Modifier
@@ -1350,7 +1282,7 @@ private fun PlayerMainContent(
                 } else {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
+                        contentDescription = tr(if (isPlaying) "ui-pause" else "ui-play"),
                         tint = YtmColors.Black,
                         modifier = Modifier.size(38.dp),
                     )
@@ -1364,7 +1296,7 @@ private fun PlayerMainContent(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = stringResource(R.string.next_track),
+                    contentDescription = tr("player-next-song"),
                     tint = if (hasNext) YtmColors.White else Color(0x55FFFFFF),
                     modifier = Modifier.size(36.dp),
                 )
@@ -1374,7 +1306,7 @@ private fun PlayerMainContent(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
                         imageVector = if (repeatOneEnabled) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = stringResource(R.string.repeat),
+                        contentDescription = tr("ui-repeat"),
                         tint = if (repeatOneEnabled) YtmColors.White else Color(0x99FFFFFF),
                         modifier = Modifier.size(23.dp),
                     )
@@ -1396,17 +1328,129 @@ private fun PlayerMainContent(
     }
 }
 
+@Composable
+internal fun SkipPreviousIconButton(
+    hasPrevious: Boolean,
+    positionMsFlow: StateFlow<Long>,
+    iconSizeDp: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val positionMs by positionMsFlow.collectAsStateWithLifecycle()
+    val enabled by remember(hasPrevious) {
+        derivedStateOf { hasPrevious || positionMs > 3_000L }
+    }
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.SkipPrevious,
+            contentDescription = tr("player-previous-song"),
+            tint = if (enabled) YtmColors.White else Color(0x55FFFFFF),
+            modifier = Modifier.size(iconSizeDp.dp),
+        )
+    }
+}
+
+@Composable
+private fun SleepTimerBanner(
+    sleepTimerFlow: StateFlow<SleepTimerState>,
+    onOpenSleepTimer: () -> Unit,
+) {
+    val sleepTimerState by sleepTimerFlow.collectAsStateWithLifecycle()
+    if (sleepTimerState == SleepTimerState.Off) return
+
+    val timerLabel = when (val st = sleepTimerState) {
+        is SleepTimerState.Countdown -> "${tr("player-sleep-timer")} • ${formatDurationMs(st.remainingMs)}"
+        SleepTimerState.EndOfTrack -> "${tr("player-sleep-timer")} • ${tr("player-sleep-song-end")}"
+        SleepTimerState.Off -> ""
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            onClick = onOpenSleepTimer,
+            shape = RoundedCornerShape(50),
+            color = Color(0x36000000),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bedtime,
+                    contentDescription = null,
+                    tint = YtmColors.White,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = timerLabel,
+                    color = YtmColors.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepTimerActionPill(
+    sleepTimerFlow: StateFlow<SleepTimerState>,
+    onOpenSleepTimer: () -> Unit,
+) {
+    val sleepTimerState by sleepTimerFlow.collectAsStateWithLifecycle()
+    val timerActive = sleepTimerState != SleepTimerState.Off
+    val timerPillLabel = when (val st = sleepTimerState) {
+        is SleepTimerState.Countdown -> formatDurationMs(st.remainingMs)
+        SleepTimerState.EndOfTrack -> tr("player-sleep-song-end")
+        SleepTimerState.Off -> tr("player-sleep-timer")
+    }
+    Surface(
+        onClick = onOpenSleepTimer,
+        shape = RoundedCornerShape(50),
+        color = if (timerActive) Color(0x36FFFFFF) else Color(0x1EFFFFFF),
+        modifier = Modifier.height(38.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bedtime,
+                contentDescription = null,
+                tint = YtmColors.White,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = timerPillLabel,
+                color = YtmColors.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
 /**
- * Slim crisp YouTube Music seekbar (3dp pure white active track, translucent inactive track,
- * crisp circular white thumb that expands subtly on drag).
+ * Slim crisp YouTube Music seekbar collecting [positionMsFlow] strictly inside this leaf so
+ * periodic position ticks never recompose the surrounding player screen.
  */
 @Composable
 fun YtmSeekBar(
-    positionMs: Long,
+    positionMsFlow: StateFlow<Long>,
     durationMs: Long,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val positionMs by positionMsFlow.collectAsStateWithLifecycle()
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
@@ -1472,7 +1516,6 @@ fun YtmSeekBar(
                 val thumbPx = thumbRadiusDp.dp.toPx()
                 val activeX = (size.width * fraction).coerceIn(0f, size.width)
 
-                // Inactive track
                 drawLine(
                     color = Color(0x38FFFFFF),
                     start = Offset(0f, centerY),
@@ -1480,7 +1523,6 @@ fun YtmSeekBar(
                     strokeWidth = trackStroke,
                     cap = StrokeCap.Round,
                 )
-                // Active white track
                 if (activeX > 0f) {
                     drawLine(
                         color = YtmColors.White,
@@ -1490,7 +1532,6 @@ fun YtmSeekBar(
                         cap = StrokeCap.Round,
                     )
                 }
-                // Crisp white thumb
                 drawCircle(
                     color = YtmColors.White,
                     radius = thumbPx,

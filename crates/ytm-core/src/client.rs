@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::innertube::AudioQuality;
 use crate::locale::Locale;
 use crate::lyrics::{self, LyricsSet};
 use crate::model::{Card, Target, Track};
@@ -21,9 +22,21 @@ use crate::{ytm, ytmapi};
 pub struct AllSearchResults {
     pub top_result: Option<ytm::TopResult>,
     pub songs: Vec<Track>,
+    pub videos: Vec<Track>,
     pub artists: Vec<Card>,
     pub albums: Vec<Card>,
     pub playlists: Vec<Card>,
+}
+
+/// Filters out the seed `video_id` and deduplicates tracks while preserving recommendation order.
+pub fn dedup_radio_tracks(seed_video_id: &str, tracks: Vec<Track>, limit: usize) -> Vec<Track> {
+    let mut seen = HashSet::new();
+    seen.insert(seed_video_id.to_owned());
+    tracks
+        .into_iter()
+        .filter(|t| !t.id.is_empty() && seen.insert(t.id.clone()))
+        .take(limit)
+        .collect()
 }
 
 /// Configuration for initializing a headless [`CoreClient`].
@@ -107,6 +120,11 @@ impl CoreClient {
         self.resolver.resolve_mobile(video_id, prefer_hls).await
     }
 
+    /// Extract a playable stream URL honoring the requested [`AudioQuality`] tier.
+    pub async fn resolve_stream_with_quality(&self, video_id: &str, prefer_hls: bool, quality: AudioQuality) -> anyhow::Result<MobileStream> {
+        self.resolver.resolve_mobile_with_quality(video_id, prefer_hls, quality).await
+    }
+
     /// Fetch synced and plain lyrics from all configured providers (Better Lyrics, Unison,
     /// LRCLib, YouTube Music plain fallback) with disk caching.
     pub async fn lyrics(&self, track: &Track) -> anyhow::Result<LyricsSet> {
@@ -129,11 +147,19 @@ impl CoreClient {
         ytm::radio(&self.api, video_id, None, false, limit).await
     }
 
-    /// Categorized search across Top Result, Songs, Artists, Albums, and Playlists in parallel.
+    /// Fetch Auto-Mix Radio queue seeded from `video_id` (`RDAMVM<video_id>`), excluding `video_id`
+    /// itself and removing duplicate video IDs.
+    pub async fn radio_queue(&self, video_id: &str, limit: usize) -> anyhow::Result<Vec<Track>> {
+        let tracks = ytm::radio(&self.api, video_id, None, false, limit.saturating_add(1)).await?;
+        Ok(dedup_radio_tracks(video_id, tracks, limit))
+    }
+
+    /// Categorized search across Top Result, Songs, Videos, Artists, Albums, and Playlists in parallel.
     pub async fn search_all(&self, query: &str) -> anyhow::Result<AllSearchResults> {
-        let (top_res, songs_res, artists_res, albums_res, playlists_res, community_res) = tokio::join!(
+        let (top_res, songs_res, videos_res, artists_res, albums_res, playlists_res, community_res) = tokio::join!(
             ytm::search_top_result(&self.api, query, false),
             ytm::search_songs(&self.api, query, false),
+            ytm::search_videos(&self.api, query, false),
             ytm::search_cards(&self.api, query, ytm::Filter::Artists, false),
             ytm::search_cards(&self.api, query, ytm::Filter::Albums, false),
             ytm::search_cards(&self.api, query, ytm::Filter::Playlists, false),
@@ -144,12 +170,13 @@ impl CoreClient {
             Ok(s) => s,
             Err(e) => {
                 // Only fail the entire search if every section failed.
-                if top_res.is_err() && artists_res.is_err() && albums_res.is_err() && playlists_res.is_err() {
+                if top_res.is_err() && videos_res.is_err() && artists_res.is_err() && albums_res.is_err() && playlists_res.is_err() {
                     return Err(e);
                 }
                 Vec::new()
             }
         };
+        let videos = videos_res.unwrap_or_default();
         let artists: Vec<Card> = artists_res
             .unwrap_or_default()
             .into_iter()
@@ -200,7 +227,7 @@ impl CoreClient {
             }
         }
 
-        Ok(AllSearchResults { top_result, songs, artists, albums, playlists })
+        Ok(AllSearchResults { top_result, songs, videos, artists, albums, playlists })
     }
 
     /// Fetch an artist's profile, top songs, albums/singles, playlists, and similar artists.

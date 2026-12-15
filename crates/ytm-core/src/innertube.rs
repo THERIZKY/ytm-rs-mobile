@@ -26,6 +26,18 @@ pub enum Want {
     Opus,
 }
 
+/// Preferred audio quality tier for mobile stream selection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AudioQuality {
+    /// Data saver (~48-50 kbps Opus 249 / HE-AAC 139).
+    Low,
+    /// Balanced default (~128 kbps AAC 140 / Opus 250).
+    #[default]
+    Normal,
+    /// Best available anonymous audio (~130-160 kbps Opus 251).
+    High,
+}
+
 pub struct Stream {
     pub url: String,
     pub size: u64,
@@ -112,16 +124,41 @@ pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: 
     pick_audio(&resp, video_id, want, "visionOS")
 }
 
+/// Audio stream selected by quality tier (`Low` = ~50 kbps, `Normal` = ~128 kbps, `High` = ~160 kbps Opus).
+pub async fn audio_stream_with_quality(http: &reqwest::Client, video_id: &str, visitor_data: &str, quality: AudioQuality) -> anyhow::Result<Stream> {
+    let resp = player_with(http, video_id, visitor_data, &VISIONOS).await?;
+    let itags: &[u64] = match quality {
+        AudioQuality::Low => &[249, 139, 250, 140, 251],
+        AudioQuality::Normal => &[140, 250, 251, 249, 139],
+        AudioQuality::High => &[251, 140, 250, 139, 249],
+    };
+    pick_audio_itags(&resp, video_id, itags, "visionOS")
+}
+
 /// [`audio_stream`] as iOS Producer, for a Made for Kids song (see [`IOS_PRODUCER`]).
 pub async fn ios_producer_audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str) -> anyhow::Result<Stream> {
     let resp = player_with(http, video_id, visitor_data, &IOS_PRODUCER).await?;
     pick_audio(&resp, video_id, Want::Aac, "iOS Producer")
 }
 
+/// [`ios_producer_audio_stream`] honoring the preferred quality tier (`Low` picks HE-AAC 139 first).
+pub async fn ios_producer_audio_stream_with_quality(http: &reqwest::Client, video_id: &str, visitor_data: &str, quality: AudioQuality) -> anyhow::Result<Stream> {
+    let resp = player_with(http, video_id, visitor_data, &IOS_PRODUCER).await?;
+    let itags: &[u64] = match quality {
+        AudioQuality::Low => &[139, 140],
+        AudioQuality::Normal | AudioQuality::High => &[140, 139],
+    };
+    pick_audio_itags(&resp, video_id, itags, "iOS Producer")
+}
+
 fn pick_audio(resp: &Value, video_id: &str, want: Want, client_label: &str) -> anyhow::Result<Stream> {
     // Opus in WebM (251) when it's wanted; AAC-LC in MP4 (140), HE-AAC (139) as fallbacks.
-    let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
     let itags: &[u64] = if want == Want::Aac { &[140, 139] } else { &[251, 140, 139] };
+    pick_audio_itags(resp, video_id, itags, client_label)
+}
+
+fn pick_audio_itags(resp: &Value, video_id: &str, itags: &[u64], client_label: &str) -> anyhow::Result<Stream> {
+    let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
     itags
         .iter()
         .find_map(|itag| {
@@ -132,7 +169,7 @@ fn pick_audio(resp: &Value, video_id: &str, want: Want, client_label: &str) -> a
                 size: f["contentLength"].as_str()?.parse().ok()?,
                 duration_ms: f["approxDurationMs"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0),
                 loudness_db: loudness(resp, f),
-                opus: *itag == 251,
+                opus: matches!(*itag, 249..=251),
             })
         })
         .ok_or_else(|| anyhow::anyhow!("no audio stream in {client_label} player response"))
@@ -444,5 +481,26 @@ mod tests {
         assert_eq!((opus.url.as_str(), opus.size, opus.opus), ("https://a/251", 2_200_000, true));
         let aac = pick_audio(&resp, "seTbuUPzwFw", Want::Aac, "iOS Producer").unwrap();
         assert_eq!((aac.url.as_str(), aac.size, aac.opus), ("https://a/139", 1_126_625, false));
+    }
+
+    #[test]
+    fn pick_audio_itags_matches_quality_tiers() {
+        let resp = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    {"itag": 249, "url": "https://a/249", "contentLength": "700000", "approxDurationMs": "182000"},
+                    {"itag": 139, "url": "https://a/139", "contentLength": "800000", "approxDurationMs": "182000"},
+                    {"itag": 250, "url": "https://a/250", "contentLength": "1100000", "approxDurationMs": "182000"},
+                    {"itag": 140, "url": "https://a/140", "contentLength": "2000000", "approxDurationMs": "182000"},
+                    {"itag": 251, "url": "https://a/251", "contentLength": "2500000", "approxDurationMs": "182000"}
+                ]
+            }
+        });
+        let low = pick_audio_itags(&resp, "id", &[249, 139, 250, 140, 251], "visionOS").unwrap();
+        assert_eq!((low.url.as_str(), low.opus), ("https://a/249", true));
+        let normal = pick_audio_itags(&resp, "id", &[140, 250, 251, 249, 139], "visionOS").unwrap();
+        assert_eq!((normal.url.as_str(), normal.opus), ("https://a/140", false));
+        let high = pick_audio_itags(&resp, "id", &[251, 140, 250, 139, 249], "visionOS").unwrap();
+        assert_eq!((high.url.as_str(), high.opus), ("https://a/251", true));
     }
 }
