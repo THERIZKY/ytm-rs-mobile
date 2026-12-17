@@ -234,11 +234,36 @@ impl App {
                     self.apply(Action::Seek(at.as_secs_f32().min(len)));
                 }
             }
+            Cmd::Enqueue { id, next } => {
+                let link = Link::Song { id, list: None, start: None };
+                let to = if next { LinkUse::PlayNext } else { LinkUse::Queue };
+                self.backend.request(Req::Link { link, to });
+            }
+            Cmd::Remove { index, id } => {
+                if remote_jump(&self.queue.entries, self.queue.index, index, id.as_deref(), self.jam.guest()).is_some() {
+                    self.apply(Action::QueueRemove(index));
+                }
+            }
+            Cmd::Move { from, to, id } => {
+                if remote_move(&mut self.queue, from, to, id.as_deref(), self.jam.guest()) {
+                    // The host's own order, which By listener would undo.
+                    self.jam.order = super::jam::Order::Added;
+                    self.prefetch_next();
+                }
+            }
         }
     }
 
     fn on_resp(&mut self, r: Resp, now: f64) {
         match r {
+            // Parsed before Show music videos on Home changed: it would bring back what the
+            // switch took away (or the other way round), and be cached under the new setting.
+            Resp::Home(page) if home_is_stale(&page, self.home_videos) => {}
+            Resp::HomeMore(page) if home_is_stale(&page, self.home_videos) => {
+                if let Some(h) = &mut self.home {
+                    h.loading_more = None;
+                }
+            }
             Resp::Home(page) => self.on_home(page),
             Resp::HomeMore(page) => {
                 if let Some(h) = &mut self.home {
@@ -278,6 +303,16 @@ impl App {
                     c.url = clip;
                 }
             }
+            Resp::SongAlbum { video_id, album } => {
+                if self.queue.name_album(&video_id, &album) && self.current_id() == Some(video_id.as_str()) {
+                    // What shows the song follows: the media controls here, Discord at its
+                    // next sync, and the animated cover, not looked for without an album.
+                    if let Some(shown) = self.playing_track().cloned() {
+                        self.show_in_media(&shown);
+                    }
+                    self.cover_clip.take_if(|c| c.id == video_id && c.url.is_none());
+                }
+            }
             Resp::Search(r) => {
                 if self.smoke.as_ref() == Some(&r.query) {
                     self.smoke = None;
@@ -314,6 +349,9 @@ impl App {
                 // shows where it now belongs, and one unpinned that isn't played anymore goes.
                 if self.page == Page::Home && !self.home_mood {
                     self.request_home(None);
+                } else {
+                    // Picked up by the next visit to Home.
+                    self.home_stale = true;
                 }
             }
             Resp::Suggest { query, round, terms, mut hits } => {
@@ -381,8 +419,11 @@ impl App {
                     Target::Playlist(id) if self.lists.edits.pending(id) => Some(id.clone()),
                     _ => None,
                 }).collect();
-                // One deleted here, waiting on its Undo, stays out.
-                l.playlists.retain(|c| !matches!(&c.target, Target::Playlist(p) if self.deleting_soon(p)));
+                // One made here that it doesn't list yet stays in.
+                super::collections::keep_made(&mut l.playlists, &mut self.made_playlists);
+                // One deleted or removed from library here, waiting on its Undo, stays out.
+                l.playlists.retain(|c| !matches!(&c.target, Target::Playlist(p) if self.deleting_soon(p) || self.removing_playlist_from_library(p)));
+                l.albums.retain(|c| !matches!(&c.target, Target::Album(a) if self.removing_album_from_library(a)));
                 super::saved::albums_in(l.albums.iter().filter_map(|c| match &c.target {
                     Target::Album(id) => Some(id.as_str()),
                     _ => None,
@@ -453,8 +494,11 @@ impl App {
                     _ => crate::tr!("status-upload-partial", count = done, details = failed.join(", ")),
                 });
             }
-            Resp::Lyrics { video_id, lyrics } => {
-                if self.playing_id() == Some(video_id.as_str()) {
+            Resp::Lyrics { video_id, lyrics, custom, edit } => {
+                self.lyrics_ask.got(&video_id);
+                // A look already on its way when custom lyrics were saved or reset comes
+                // back from before: it must not replace what the user picked or reset.
+                if self.playing_id() == Some(video_id.as_str()) && self.lyric_edits.current(&video_id, edit) {
                     let available = self.lyric_prefs.available(&lyrics);
                     let shown = self.lyric_prefs.choose(&video_id, &lyrics);
                     let missing: Vec<&str> = self.lyric_prefs.order.iter().filter(|(p, on)| *on && !available.contains(p)).map(|(p, _)| p.key()).collect();
@@ -467,7 +511,35 @@ impl App {
                         missing.join(", ")
                     );
                     self.lyrics = Some((video_id, lyrics));
+                    self.lyrics_custom = custom;
                 }
+            }
+            Resp::ManualLyricsSearch { video_id, generation, results } => {
+                if let Some(Dialog::ManualLyrics(d)) = &mut self.dialog
+                    && d.video_id == video_id
+                    && d.generation == generation
+                {
+                    d.searching = false;
+                    d.results = Some(results);
+                }
+            }
+            Resp::CustomLyricsSaved { video_id, lyrics, edit } => {
+                // A reset or save made after this one stands.
+                if !self.lyric_edits.current(&video_id, edit) {
+                    return;
+                }
+                if self.playing_id() == Some(video_id.as_str()) {
+                    self.lyrics = Some((video_id, lyrics));
+                    self.lyrics_custom = true;
+                    self.lyrics_extras = None;
+                    // The picked lyrics may share a source key with what was shown before,
+                    // so the ask has to be forgotten for them to be asked for again, and an
+                    // answer still on its way for the old ones must not land on these.
+                    self.extras_asked = None;
+                    self.lyrics_extras_gen += 1;
+                    self.lyric_view.reset();
+                }
+                self.toast(crate::tr!("toast-lyrics-saved"));
             }
             Resp::UnisonCredit { video_id, credits } => {
                 if let Some((id, set)) = &mut self.lyrics
@@ -484,6 +556,9 @@ impl App {
             Resp::Related { generation, epoch, shelves } => {
                 self.related.on_page(generation, epoch, self.backend.api().epoch(), shelves);
             }
+            Resp::Suggestions { id, generation, epoch, batch } => {
+                self.suggested.on_resp(&id, generation, epoch, self.backend.api().epoch(), batch, now);
+            }
             Resp::ArtistPicture { id, pic } => {
                 self.artist_pics.insert(id, pic);
             }
@@ -493,8 +568,26 @@ impl App {
                     self.segments = Some((video_id, segments));
                 }
             }
-            Resp::LyricsExtras { video_id, source, target, extras } => {
-                if self.playing_id() == Some(video_id.as_str()) {
+            Resp::Heatmap { video_id, heatmap } => {
+                match heatmap {
+                    Ok(heatmap) => {
+                        match &heatmap {
+                            Some(h) => log::info!("most replayed {video_id}: {:.0} s, peak {:?}", h.secs, h.peak.map(|p| (p * h.secs).round())),
+                            None => log::info!("most replayed {video_id}: none"),
+                        }
+                        self.heatmaps.insert(video_id, heatmap);
+                    }
+                    // Asked again the next time it plays.
+                    Err(e) => {
+                        log::warn!("most replayed {video_id}: {e}");
+                        self.heatmaps.remove(&video_id);
+                    }
+                }
+            }
+            Resp::LyricsExtras { video_id, source, target, extras, generation } => {
+                // The lyrics may have been picked anew (or reset) while this was on its
+                // way, so an answer about the ones shown before is dropped.
+                if self.playing_id() == Some(video_id.as_str()) && generation == self.lyrics_extras_gen {
                     self.lyrics_extras = Some((video_id, source, target, extras));
                 }
             }
@@ -563,7 +656,8 @@ impl App {
                 }
             }
             Resp::Link { found: Ok(LinkTo::Song(t)), to: LinkUse::Queue, .. } => self.apply(Action::Enqueue(t)),
-            Resp::Link { found: Err(e), to: LinkUse::Queue, .. } => self.toast(e),
+            Resp::Link { found: Ok(LinkTo::Song(t)), to: LinkUse::PlayNext, .. } => self.apply(Action::PlayNext(t)),
+            Resp::Link { found: Err(e), to: LinkUse::Queue | LinkUse::PlayNext, .. } => self.toast(e),
             Resp::Link { link, found, .. } => {
                 // Unless something else was asked for meanwhile.
                 if self.link_pending.take_if(|l| *l == link).is_none() {
@@ -700,7 +794,16 @@ impl App {
                 self.on_liked_many(video_ids, failed, like);
                 self.other_half_unliked(others);
             }
-            Resp::PlaylistCreated { id, songs } => {
+            Resp::PlaylistCreated { id, title, songs } => {
+                // In the sidebar and Add to playlist at once: the library asked for below
+                // can come back without it.
+                let card = crate::model::Card { title, subtitle: String::new(), thumbs: Vec::new(), target: Target::Playlist(id.clone()), round: false, links: Vec::new(), album: None };
+                self.made_playlists.push((card, std::time::Instant::now()));
+                let mut made = std::mem::take(&mut self.made_playlists);
+                if let Some(cards) = self.playlist_cards() {
+                    super::collections::keep_made(cards, &mut made);
+                }
+                self.made_playlists = made;
                 self.request_library();
                 self.toast(match songs {
                     0 => crate::tr!("status-playlist-created").to_owned(),
@@ -725,6 +828,19 @@ impl App {
                     (false, true) => crate::tr!("status-subscribe-failed"),
                     (false, false) => crate::tr!("status-unsubscribe-failed"),
                 });
+            }
+            Resp::RemovedFromLibrary { target, result } => {
+                if let Target::Song(t) = &target {
+                    super::saved::set_removing_song(&t.id, false);
+                }
+                match result {
+                    Ok(id) => match self.library_removal_done(&target) {
+                        // Saved again meanwhile: its answer reloads the library.
+                        Some(save) => self.backend.request(save),
+                        None => self.on_playlist_changed(id, PlaylistChange::RemovedFromLibrary, true),
+                    },
+                    Err(error) => self.library_removal_failed(&target, error),
+                }
             }
             Resp::DeleteFailed { error } => {
                 // It's still there: the library lists it again.
@@ -816,6 +932,8 @@ impl App {
                     && self.current_id() == Some(listed.as_str())
                     && let Some(track) = self.current().cloned()
                 {
+                    // What plays is known now: SponsorBlock may be asked about it.
+                    self.song_lookup = None;
                     let shown = match song {
                         // The song keeps the listed track's album and art when it has none.
                         Some(song) => {
@@ -914,6 +1032,8 @@ impl App {
         let (listed, loading, more) = match section {
             SearchSection::Songs => (&mut r.tracks, &mut r.tracks_more_loading, &mut r.tracks_more),
             SearchSection::Videos => (&mut r.videos, &mut r.videos_more_loading, &mut r.videos_more),
+            // These arrive whole.
+            SearchSection::Artists | SearchSection::Albums | SearchSection::Playlists => return,
         };
         if more.as_deref() != Some(token.as_str()) {
             return;
@@ -946,12 +1066,13 @@ impl App {
             picks_expanded: false,
         });
         self.home_loading = false;
+        self.home_stale = false;
         if self.page == Page::Home {
             self.loading = false;
         }
         // Kept for the next launch, unless a mood filters it.
         if let Some(h) = self.home.as_ref().filter(|h| !self.home_mood && !h.shelves.is_empty() && !h.chips.iter().any(|c| c.selected)) {
-            let cache = super::HomeCache { logged_in: self.logged_in, hl: self.locale.hl.to_owned(), gl: self.locale.gl.to_owned(), chips: h.chips.clone(), shelves: h.shelves.clone() };
+            let cache = super::HomeCache { logged_in: self.logged_in, hl: self.locale.hl.to_owned(), gl: self.locale.gl.to_owned(), videos: self.home_videos, chips: h.chips.clone(), shelves: h.shelves.clone() };
             super::HomeCache::store(self.backend.data_dir(), Some(cache));
         }
     }
@@ -1128,13 +1249,12 @@ impl App {
         }
         let message = match change {
             // Their earlier toasts offer Undo.
-            PlaylistChange::Removed | PlaylistChange::Deleted => return,
+            PlaylistChange::Removed | PlaylistChange::Deleted | PlaylistChange::RemovedFromLibrary => return,
             PlaylistChange::Added => crate::tr!("status-playlist-added"),
             PlaylistChange::Updated => crate::tr!("status-playlist-updated"),
             PlaylistChange::Sorted => crate::tr!("status-playlist-sorted"),
             PlaylistChange::SortFailed => crate::tr!("status-playlist-sort-failed"),
             PlaylistChange::SavedToLibrary => crate::tr!("status-library-saved"),
-            PlaylistChange::RemovedFromLibrary => crate::tr!("status-library-removed"),
         };
         self.toast(message);
     }
@@ -1184,8 +1304,10 @@ impl App {
         self.toast_after_unlike = None;
         self.ratings.reset();
         self.related.sync_account(self.backend.api().epoch());
+        self.suggested.sync_account(self.backend.api().epoch());
         self.logged_in = v;
         super::saved::reset(v);
+        self.library_removals = Default::default();
         self.switch_offline_playlists();
         self.channels = None;
         self.channels_asked = None;
@@ -1387,6 +1509,33 @@ fn account_block(msg: &str, logged_in: bool) -> Option<AccountBlock> {
     }
 }
 
+/// A Home page (or more of it) parsed under the other Show music videos on Home setting:
+/// asked for before it was switched, and answered after.
+fn home_is_stale(page: &HomePage, home_videos: bool) -> bool {
+    page.videos != home_videos
+}
+
+#[cfg(test)]
+mod home_videos_tests {
+    use super::home_is_stale;
+    use crate::ytm::HomePage;
+
+    fn page(videos: bool) -> HomePage {
+        HomePage { chips: vec![], shelves: vec![], continuation: None, videos }
+    }
+
+    #[test]
+    fn a_home_page_from_before_the_switch_is_dropped() {
+        // Asked for with videos shown, answered after they were hidden: dropped.
+        assert!(home_is_stale(&page(true), false));
+        // And the other way round.
+        assert!(home_is_stale(&page(false), true));
+        // Answered under the setting it was asked for with: kept.
+        assert!(!home_is_stale(&page(true), true));
+        assert!(!home_is_stale(&page(false), false));
+    }
+}
+
 #[cfg(test)]
 mod account_block_tests {
     use super::account_block;
@@ -1418,6 +1567,21 @@ fn remote_jump(
     (!jam_guest && !moved && Some(index) != playing).then_some(index)
 }
 
+/// The gap `move_track` takes for a remote's move, which names where the song ends up:
+/// before the song at `to`, or after it when moving down, as that song shifts up.
+fn remote_move_gap(from: usize, to: usize) -> usize {
+    if to > from { to + 1 } else { to }
+}
+
+/// A remote client's move of the song at `from` to `to`: only to a place in the queue,
+/// with `id` only while that song is still at `from`, and never for a jam guest (the
+/// host's queue is the host's to order). Whether the queue changed.
+fn remote_move(queue: &mut super::queue::Queue, from: usize, to: usize, id: Option<&str>, jam_guest: bool) -> bool {
+    to < queue.entries.len()
+        && remote_jump(&queue.entries, None, from, id, jam_guest).is_some()
+        && queue.move_track(from, remote_move_gap(from, to))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::queue::Entry;
@@ -1438,6 +1602,56 @@ mod tests {
         assert_eq!(remote_jump(&q, Some(0), 3, None, false), None);
         // The playing song isn't started over.
         assert_eq!(remote_jump(&q, Some(2), 2, Some("c"), false), None);
+    }
+
+    #[test]
+    fn a_remote_move_puts_the_song_where_it_asked() {
+        for (from, to, order) in [(1, 3, ["a", "c", "d", "b"]), (3, 1, ["a", "d", "b", "c"]), (0, 1, ["b", "a", "c", "d"])] {
+            let mut q = super::super::queue::Queue::new(Repeat::Off);
+            q.entries = queue(&["a", "b", "c", "d"]);
+            assert!(q.move_track(from, remote_move_gap(from, to)));
+            assert_eq!(q.entries.iter().map(|e| e.track.id.as_str()).collect::<Vec<_>>(), order);
+        }
+    }
+
+    #[test]
+    fn a_remote_move_out_of_place_or_stale_changes_nothing() {
+        let ids = |q: &super::super::queue::Queue| q.entries.iter().map(|e| e.track.id.clone()).collect::<Vec<_>>();
+        let mut q = super::super::queue::Queue::new(Repeat::Off);
+        q.entries = queue(&["a", "b", "c", "d"]);
+        q.index = Some(1);
+        // Past the end, from or to; onto itself; a song that moved since; a jam guest.
+        assert!(!remote_move(&mut q, 4, 0, None, false));
+        assert!(!remote_move(&mut q, 0, 4, None, false));
+        assert!(!remote_move(&mut q, usize::MAX, usize::MAX, None, false));
+        assert!(!remote_move(&mut q, 2, 2, None, false));
+        assert!(!remote_move(&mut q, 2, 0, Some("b"), false));
+        assert!(!remote_move(&mut q, 2, 0, Some("c"), true));
+        assert_eq!(ids(&q), ["a", "b", "c", "d"]);
+        assert_eq!(q.index, Some(1));
+        // A song moved past the one playing: that one goes on playing.
+        assert!(remote_move(&mut q, 3, 0, Some("d"), false));
+        assert_eq!(ids(&q), ["d", "a", "b", "c"]);
+        assert_eq!(q.index, Some(2));
+        // The playing song itself, to the end: it's still the one playing.
+        assert!(remote_move(&mut q, 2, 3, Some("b"), false));
+        assert_eq!(ids(&q), ["d", "a", "c", "b"]);
+        assert_eq!(q.index, Some(3));
+        // Empty queue.
+        let mut empty = super::super::queue::Queue::new(Repeat::Off);
+        assert!(!remote_move(&mut empty, 0, 0, None, false));
+    }
+
+    #[test]
+    fn a_remote_remove_spares_the_playing_song_and_stale_rows() {
+        let q = queue(&["a", "b", "c"]);
+        // What `Cmd::Remove` checks before it takes a song out, as a jump does.
+        assert_eq!(remote_jump(&q, Some(1), 1, None, false), None);
+        assert_eq!(remote_jump(&q, Some(1), 3, None, false), None);
+        assert_eq!(remote_jump(&q, Some(1), 2, Some("b"), false), None);
+        assert_eq!(remote_jump(&q, Some(1), 2, Some("c"), true), None);
+        assert_eq!(remote_jump(&q, Some(1), 2, Some("c"), false), Some(2));
+        assert_eq!(remote_jump(&[], None, 0, None, false), None);
     }
 
     #[test]

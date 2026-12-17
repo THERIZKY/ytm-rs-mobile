@@ -7,23 +7,35 @@ use crate::ytm;
 
 pub struct Explore {
     pub new_albums: Vec<Card>,
+    /// Every new album and single, as YouTube Music's own page lists them: Show all's.
+    pub new_all: Vec<Card>,
     pub charts: Vec<Card>,
     pub top: Vec<Track>,
     /// Moods & genres: the categories it opens.
     pub moods: Vec<ytm::MoodGroup>,
 }
 
-/// A search's song or video list, whose pages turn over independently.
+/// A search's list that opens in full from its Show all. The songs' and the videos' pages
+/// turn over independently.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SearchSection {
     Songs,
     Videos,
+    /// Every artist, album or playlist found, where the page shows the few the search's
+    /// own answer ranked.
+    Artists,
+    Albums,
+    Playlists,
 }
 
 pub struct SearchResults {
     pub query: String,
     /// All of YouTube Music, or just your library or your uploads.
     pub scope: ytm::Scope,
+    /// YouTube Music's own Top result for the search, when it answered with one.
+    pub top: Option<Card>,
+    /// The spelling its answer went by, or offers.
+    pub spelling: Option<ytm::Spelling>,
     pub tracks: Vec<Track>,
     /// The token for the songs after these, while YouTube Music has more.
     pub tracks_more: Option<String>,
@@ -38,6 +50,11 @@ pub struct SearchResults {
     pub albums: Vec<Card>,
     pub artists: Vec<Card>,
     pub playlists: Vec<Card>,
+    /// Every artist, album and playlist the searches of each kind found, for Show all,
+    /// when the shelves above are the few the search's own answer ranked.
+    pub all_artists: Vec<Card>,
+    pub all_albums: Vec<Card>,
+    pub all_playlists: Vec<Card>,
     /// Playlists made by YouTube Music's listeners.
     pub community: Vec<Card>,
     /// Podcast shows and episodes, when podcasts are shown.
@@ -60,6 +77,9 @@ pub struct Collection {
     pub description: Option<String>,
     pub thumbs: Vec<Thumb>,
     pub tracks: Vec<Track>,
+    /// By row, the music video an album row stood for before its song took its place
+    /// (`None`: the row wasn't swapped). Its credits link artists the album only names.
+    pub album_credit_videos: Vec<Option<String>>,
     /// Each track's playlist entry id (`setVideoId`), for removing it; empty for albums.
     pub set_ids: Vec<Option<String>>,
     /// How many songs the playlist's header counts (unplayable ones too, so it can be more
@@ -69,6 +89,10 @@ pub struct Collection {
     pub owned: bool,
     /// Your own playlist's sort orders, from YouTube Music's menu. Empty for anything else.
     pub sorts: Vec<PlaylistSort>,
+    /// The token that asks for your own playlist's suggested songs, from the page that
+    /// listed it (see `ytm::playlist_suggestions`). `None` for anything else, or when
+    /// YouTube Music offers none for it.
+    pub suggestions_token: Option<String>,
 }
 
 /// One of YouTube Music's orders for your own playlist. Picking one saves it to the
@@ -85,9 +109,15 @@ pub struct PlaylistSort {
 }
 
 impl Collection {
+    /// The video whose credits row `row` (playing `playback_id`) links its artists by: the
+    /// music video it stood for, else the song itself. By row, as two rows can play one song.
+    pub fn artist_credit_video<'a>(&'a self, row: usize, playback_id: &'a str) -> &'a str {
+        self.album_credit_videos.get(row).and_then(Option::as_deref).unwrap_or(playback_id)
+    }
+
     /// A podcast show: its page lists episodes.
     pub fn is_show(&self) -> bool {
-        ytm::list_id(&self.id) != self.id
+        ytm::is_show(&self.id)
     }
 
     /// The number of tracks or episodes in this collection.
@@ -213,8 +243,10 @@ pub struct ArtistPage {
     pub top_playlist: Option<String>,
     pub releases: Vec<ArtistReleaseShelf>,
     pub videos: Vec<Card>,
-    /// Their songs in your library ("From your library"); signed in only.
+    /// Some of their songs in your library ("From your library"); signed in only.
     pub library: Vec<Card>,
+    /// The playlist with all of them (see `ytm::library_artist`).
+    pub library_list: Option<String>,
     pub playlists: Vec<Card>,
     pub similar: Vec<Card>,
 }

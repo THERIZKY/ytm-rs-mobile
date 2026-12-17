@@ -791,6 +791,8 @@ mod tests {
                 duration_ms: 210_000,
                 loudness_db: Some(-1.5),
                 opus: true,
+                itag: 251,
+                bitrate: Some(128_000),
             },
             innertube::UA,
             Source::VisionOs,

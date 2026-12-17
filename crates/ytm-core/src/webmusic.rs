@@ -41,6 +41,21 @@ pub trait ChallengeSolver: Send + Sync {
     fn solve<'a>(&'a self, player: &'a PlayerVersion, n: Option<String>, sig: Option<String>) -> BoxFuture<'a, anyhow::Result<SolvedChallenges>>;
 }
 
+impl<T: ChallengeSolver + ?Sized> ChallengeSolver for std::sync::Arc<T> {
+    fn ready(&self) -> bool {
+        (**self).ready()
+    }
+    fn player<'a>(&'a self, http: &'a reqwest::Client) -> BoxFuture<'a, anyhow::Result<PlayerVersion>> {
+        (**self).player(http)
+    }
+    fn warm<'a>(&'a self, http: &'a reqwest::Client) -> BoxFuture<'a, anyhow::Result<()>> {
+        (**self).warm(http)
+    }
+    fn solve<'a>(&'a self, player: &'a PlayerVersion, n: Option<String>, sig: Option<String>) -> BoxFuture<'a, anyhow::Result<SolvedChallenges>> {
+        (**self).solve(player, n, sig)
+    }
+}
+
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const VERSION: &str = "1.20260707.12.00";
 
@@ -472,7 +487,8 @@ impl Session {
             pairs.push((sp, sig));
         }
         url.query_pairs_mut().clear().extend_pairs(pairs);
-        Ok(Audio::YouTube(Stream { url: url.into(), size, duration_ms, loudness_db, opus: is_opus(f) }))
+        let (itag, bitrate) = (f["itag"].as_u64().unwrap_or(0) as u32, crate::innertube::bitrate(f));
+        Ok(Audio::YouTube(Stream { url: url.into(), size, duration_ms, loudness_db, opus: is_opus(f), itag, bitrate }))
     }
 }
 

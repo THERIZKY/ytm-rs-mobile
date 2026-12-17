@@ -46,6 +46,14 @@ pub struct Stream {
     pub loudness_db: Option<f32>,
     /// Opus in WebM; otherwise AAC in MP4.
     pub opus: bool,
+    pub itag: u32,
+    /// What the format's metadata gives as its bitrate (bps), average first.
+    pub bitrate: Option<u64>,
+}
+
+/// A format's bitrate (bps) by its metadata: the average one where it gives that.
+pub fn bitrate(format: &Value) -> Option<u64> {
+    format["averageBitrate"].as_u64().or(format["bitrate"].as_u64()).filter(|&b| b > 0)
 }
 
 /// Extract the Unix expiration timestamp (`expire=` query parameter) from a googlevideo URL.
@@ -170,6 +178,8 @@ fn pick_audio_itags(resp: &Value, video_id: &str, itags: &[u64], client_label: &
                 duration_ms: f["approxDurationMs"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0),
                 loudness_db: loudness(resp, f),
                 opus: matches!(*itag, 249..=251),
+                itag: *itag as u32,
+                bitrate: bitrate(f),
             })
         })
         .ok_or_else(|| anyhow::anyhow!("no audio stream in {client_label} player response"))

@@ -249,7 +249,7 @@ impl CoreClient {
             ytm::album(&self.api, id).await
         } else {
             let playlist_id = id.strip_prefix("VL").unwrap_or(id);
-            ytm::playlist(&self.api, playlist_id, false, Some(100)).await
+            ytm::playlist(&self.api, playlist_id, false, Some(500)).await
         }
     }
 }

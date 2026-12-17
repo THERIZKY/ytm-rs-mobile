@@ -4,9 +4,9 @@
 //!
 //! A credential holds at most 2,560 bytes and a Google cookie is close to that, so a
 //! secret is split over numbered entries: `name`, `name #2`, `name #3`, …
-//! Linux without a Secret Service running, a Keychain that refuses, and other
-//! systems (including Android or builds without the `keyring` feature) keep the secret
-//! in a file only this user can read, in the data folder.
+//! Linux without a Secret Service running, a Keychain or a Credential Manager that
+//! refuses, and other systems (including Android or builds without the `keyring`
+//! feature) keep the secret in a file only this user can read, in the data folder.
 
 use std::path::Path;
 
@@ -112,9 +112,55 @@ mod store {
     }
 }
 
-#[cfg(not(all(feature = "keyring", windows)))]
 mod file {
     use std::path::{Path, PathBuf};
+
+    /// What the file holds. Its mode keeps other users out where files have one; on
+    /// Windows they don't, so there it's encrypted to the signed-in Windows user, as the
+    /// Credential Manager's entries are: another account or another PC can't read it.
+    #[cfg(not(windows))]
+    fn seal(secret: &[u8]) -> anyhow::Result<Vec<u8>> {
+        Ok(secret.to_vec())
+    }
+
+    #[cfg(not(windows))]
+    fn unseal(sealed: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        Ok(sealed)
+    }
+
+    #[cfg(windows)]
+    fn seal(secret: &[u8]) -> anyhow::Result<Vec<u8>> {
+        protect(secret, true)
+    }
+
+    #[cfg(windows)]
+    fn unseal(sealed: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        protect(&sealed, false)
+    }
+
+    /// Encrypt (or decrypt) with the Windows user's own key. Never asks anything.
+    #[cfg(windows)]
+    fn protect(data: &[u8], encrypt: bool) -> anyhow::Result<Vec<u8>> {
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
+        let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len())?, pbData: data.as_ptr().cast_mut() };
+        let mut output = CRYPT_INTEGER_BLOB::default();
+        // SAFETY: `input` points at `data` for the length of the call and is only read.
+        // `output` is Windows' own allocation, copied out and freed once here.
+        unsafe {
+            if encrypt {
+                CryptProtectData(&input, windows::core::PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
+            } else {
+                CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
+            }
+            if output.pbData.is_null() {
+                return Ok(Vec::new());
+            }
+            let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+            LocalFree(Some(HLOCAL(output.pbData.cast())));
+            Ok(bytes)
+        }
+    }
 
     /// No store here: the secret is a file named after its key, in the data folder.
     fn path(key: &str, dir: &Path) -> PathBuf {
@@ -124,7 +170,7 @@ mod file {
 
     pub fn get(key: &str, dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
         match std::fs::read(path(key, dir)) {
-            Ok(b) => Ok(Some(b)),
+            Ok(b) => Ok(Some(unseal(b)?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -132,22 +178,21 @@ mod file {
 
     pub fn set(key: &str, dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
         use std::io::Write;
-        #[cfg(unix)]
-        use std::os::unix::fs::OpenOptionsExt;
+        let sealed = seal(secret)?;
         // Beside it and renamed over it: the sign-in is saved again with every cookie
         // Google sends, and a crash in the middle of writing it in place left an empty
         // or half file, which loads as signed out.
         let path = path(key, dir);
         let tmp = path.with_extension("secret.tmp");
         let _one = one_at_a_time();
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
         #[cfg(unix)]
-        opts.mode(0o600);
-        let saved = opts
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let saved = options
             .open(&tmp)
             .and_then(|mut f| {
-                f.write_all(secret)?;
+                f.write_all(&sealed)?;
                 f.sync_all()
             })
             .and_then(|()| std::fs::rename(&tmp, &path));
@@ -177,17 +222,17 @@ mod file {
     }
 }
 
-/// The store everywhere but Windows-with-keyring: the Keychain on macOS or the Secret
-/// Service on Linux when enabled and available, otherwise the file in `dir`.
-#[cfg(not(all(feature = "keyring", windows)))]
+/// The store: Windows Credential Manager, the Keychain on macOS or the Secret Service
+/// on Linux when `keyring` is enabled and available, otherwise the file in `dir`.
 mod either {
     use std::path::Path;
 
     /// Tests leave the desktop's keyring alone unless asked (`YTM_TEST_KEYRING=1`): a
     /// locked one doesn't refuse, it waits on its unlock prompt, and the test run with it.
-    #[cfg(all(feature = "keyring", any(target_os = "linux", target_os = "macos")))]
+    /// The Credential Manager never asks anything, so on Windows they use it.
+    #[cfg(all(feature = "keyring", any(windows, target_os = "linux", target_os = "macos")))]
     pub fn use_store() -> bool {
-        !cfg!(test) || std::env::var_os("YTM_TEST_KEYRING").is_some()
+        !cfg!(test) || cfg!(windows) || std::env::var_os("YTM_TEST_KEYRING").is_some()
     }
 
     pub fn get(key: &str, dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
@@ -199,7 +244,7 @@ mod either {
         if let Ok(Some(s)) = in_file {
             return Ok(Some(s));
         }
-        #[cfg(all(feature = "keyring", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(feature = "keyring", any(windows, target_os = "linux", target_os = "macos")))]
         if use_store() {
             match super::store::get(key) {
                 Ok(Some(s)) => return Ok(Some(s)),
@@ -211,7 +256,7 @@ mod either {
     }
 
     pub fn set(key: &str, dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
-        #[cfg(all(feature = "keyring", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(feature = "keyring", any(windows, target_os = "linux", target_os = "macos")))]
         if use_store() {
             match super::store::set(key, secret) {
                 // Saved in the keyring: drop any copy an earlier run left in a file.
@@ -223,7 +268,7 @@ mod either {
     }
 
     pub fn delete(key: &str, dir: &Path) -> anyhow::Result<()> {
-        #[cfg(all(feature = "keyring", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(feature = "keyring", any(windows, target_os = "linux", target_os = "macos")))]
         if use_store()
             && let Err(e) = super::store::delete(key)
         {
@@ -233,25 +278,7 @@ mod either {
     }
 }
 
-#[cfg(not(all(feature = "keyring", windows)))]
 use either as backend;
-
-/// Windows has only the Credential Manager; the data folder is just part of the key.
-#[cfg(all(feature = "keyring", windows))]
-mod backend {
-    use std::path::Path;
-
-    pub fn get(key: &str, _dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
-        super::store::get(key)
-    }
-    pub fn set(key: &str, _dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
-        super::store::set(key, secret)
-    }
-    pub fn delete(key: &str, _dir: &Path) -> anyhow::Result<()> {
-        super::store::delete(key)
-    }
-}
-
 /// The secret saved under `name`, if any.
 pub fn get(name: &str, data_dir: &Path) -> Option<Vec<u8>> {
     backend::get(&key(name, data_dir), data_dir).unwrap_or_else(|e| {
@@ -282,6 +309,50 @@ mod tests {
         }
         super::store::delete(key).unwrap();
         assert!(super::store::get(key).unwrap().is_none());
+    }
+
+    /// A secret the Credential Manager refused is kept in a file, which nobody can read
+    /// as it lies there, and comes back whole.
+    #[test]
+    fn a_file_secret_is_encrypted() {
+        let dir = std::env::temp_dir().join(format!("ytm-rs-vault-file-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for len in [0, 10, 2560, 6000] {
+            let secret: Vec<u8> = (0..len).map(|i| b"SAPISID=abc; "[i % 13]).collect();
+            super::file::set("test", &dir, &secret).unwrap();
+            let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+            assert_eq!(files.len(), 1, "only the secret's file is left");
+            let stored = std::fs::read(&files[0]).unwrap();
+            assert!(!stored.windows(7).any(|w| w == b"SAPISID"), "{len} bytes saved in plain text");
+            assert_eq!(super::file::get("test", &dir).unwrap().unwrap(), secret, "{len} bytes");
+        }
+        // One that isn't this user's (copied from another PC, or damaged) doesn't load.
+        let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        std::fs::write(&file, b"not encrypted to this user").unwrap();
+        assert!(super::file::get("test", &dir).is_err());
+        super::file::delete("test", &dir).unwrap();
+        assert!(super::file::get("test", &dir).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save the Credential Manager refused went to a file, and the store kept the one
+    /// before. The file's is the one that loads, and once the store takes a save again
+    /// the file goes.
+    #[test]
+    fn a_save_the_store_refused_wins_over_its_older_copy() {
+        let dir = std::env::temp_dir().join(format!("ytm-rs-vault-refused-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = &super::key("test", &dir);
+        super::store::set(key, b"old session").unwrap();
+        super::file::set(key, &dir, b"rotated session").unwrap();
+        assert_eq!(super::get("test", &dir).unwrap(), b"rotated session", "the store's older copy loaded");
+        super::set("test", &dir, b"next session").unwrap();
+        assert_eq!(super::store::get(key).unwrap().unwrap(), b"next session");
+        assert!(super::file::get(key, &dir).unwrap().is_none(), "the file stayed after the store took a save");
+        super::delete("test", &dir);
+        assert!(super::get("test", &dir).is_none());
+        assert!(super::store::get(key).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

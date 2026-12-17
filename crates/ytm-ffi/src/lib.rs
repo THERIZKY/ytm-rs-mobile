@@ -985,7 +985,7 @@ fn from_ffi_command(cmd: FfiSyncCommand) -> Result<Cmd, FfiError> {
         }
         FfiSyncCommand::Next { track } => {
             let track = from_ffi_track(track).ok_or_else(|| FfiError::Internal { msg: "invalid YouTube video ID".into() })?;
-            Cmd::Next { track }
+            Cmd::Next { track, now: false }
         }
         FfiSyncCommand::Toggle => Cmd::Toggle,
         FfiSyncCommand::Skip => Cmd::Skip,
@@ -998,7 +998,7 @@ fn from_ffi_command(cmd: FfiSyncCommand) -> Result<Cmd, FfiError> {
 fn to_ffi_command(cmd: Cmd) -> FfiSyncCommand {
     match cmd {
         Cmd::Add { track } => FfiSyncCommand::Add { track: to_ffi_track(track) },
-        Cmd::Next { track } => FfiSyncCommand::Next { track: to_ffi_track(track) },
+        Cmd::Next { track, .. } => FfiSyncCommand::Next { track: to_ffi_track(track) },
         Cmd::Toggle => FfiSyncCommand::Toggle,
         Cmd::Skip => FfiSyncCommand::Skip,
         Cmd::Prev => FfiSyncCommand::Prev,
@@ -1434,6 +1434,7 @@ mod tests {
             }],
             videos: vec![],
             library: vec![],
+            library_list: None,
             playlists: vec![Card {
                 title: "Presenting Aqours".into(),
                 subtitle: "Playlist • YouTube Music".into(),
@@ -1477,6 +1478,7 @@ mod tests {
                 songwriters: vec!["Writer".into()],
                 unison: None,
             }],
+            incomplete: false,
         };
         let ffi = to_ffi_lyrics(set);
         let primary = ffi.primary.expect("primary lyrics");

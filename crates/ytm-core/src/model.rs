@@ -61,7 +61,8 @@ impl Track {
 
 /// Smallest thumbnail at least `min_px` wide (falls back to the largest).
 pub fn pick_thumb(thumbs: &[Thumb], min_px: u32) -> Option<&Thumb> {
-    thumbs.iter().filter(|t| t.width >= min_px).min_by_key(|t| t.width).or_else(|| thumbs.iter().max_by_key(|t| t.width))
+    let square_side = |t: &&Thumb| square_crop_px(t.width, t.height).map_or(t.width, |(_, _, side)| side);
+    thumbs.iter().filter(|t| square_side(t) >= min_px).min_by_key(square_side).or_else(|| thumbs.iter().max_by_key(square_side))
 }
 
 /// The square region of a `w × h` image shown as a centered square crop, as
@@ -97,13 +98,18 @@ pub fn ytimg_max(url: &str) -> Option<String> {
 /// Ask Google's image CDN for a specific size (`=w226-h226…` / `=s120` suffixes), so
 /// thumbnails are sharp at the size drawn without downloading huge originals.
 pub fn sized(url: &str, px: u32) -> String {
+    sized_for(url, px, false)
+}
+
+/// [`sized`], omitting `-p` square cropping when `wide` so landscape images on Google's
+/// host keep their aspect ratio instead of being returned cropped square.
+pub fn sized_for(url: &str, px: u32, wide: bool) -> String {
     if (url.contains("googleusercontent.com") || url.contains("ggpht.com"))
         && let Some(i) = url.rfind('=')
     {
         // A square one that asked to be cropped to fill (`-p`, `-c`; artist photos are
-        // often portrait) keeps that, or it comes back its own shape and is drawn
-        // stretched into the square.
-        let crop = square_crop(&url[i + 1..]);
+        // often portrait) keeps that unless a widescreen card wants the original frame.
+        let crop = !wide && square_crop(&url[i + 1..]);
         return format!("{}=w{px}-h{px}{}-l90-rj", &url[..i], if crop { "-p" } else { "" });
     }
     url.to_owned()
@@ -140,7 +146,23 @@ pub fn browse_target(id: &str) -> Option<Target> {
 
 #[cfg(test)]
 mod sized_tests {
-    use super::{sized, ytimg_max};
+    use super::{Thumb, pick_thumb, sized, sized_for, ytimg_max};
+
+    #[test]
+    fn wide_requests_omit_square_crop_on_google_hosts() {
+        let base = "https://yt3.ggpht.com/abc";
+        assert_eq!(sized_for(&format!("{base}=w120-h120-p-l90-rj"), 360, true), format!("{base}=w360-h360-l90-rj"));
+        assert_eq!(sized_for(&format!("{base}=s88-c-k-c0x00ffffff-no-rj"), 360, true), format!("{base}=w360-h360-l90-rj"));
+    }
+
+    #[test]
+    fn pick_thumb_uses_the_square_crop_size() {
+        let thumbs = [
+            Thumb { url: "small-square".into(), width: 480, height: 480 },
+            Thumb { url: "large-wide".into(), width: 1280, height: 720 },
+        ];
+        assert_eq!(pick_thumb(&thumbs, 600).map(|t| t.url.as_str()), Some("large-wide"));
+    }
 
     #[test]
     fn a_video_thumbnail_has_a_biggest_size() {
@@ -190,7 +212,13 @@ pub enum ShelfKind {
     /// Square/round cards in one horizontal row.
     Cards(Vec<Card>),
     /// Song rows laid out in columns of `rows` (Quick picks).
-    Songs { tracks: Vec<Track>, rows: usize },
+    Songs {
+        tracks: Vec<Track>,
+        rows: usize,
+        /// Podcast episodes (Home › Podcasts), which don't queue together as Play all.
+        #[serde(default)]
+        episodes: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -204,8 +232,8 @@ pub struct Shelf {
     #[serde(default)]
     pub own: bool,
     /// The speed dial shelf (Listen again): told by its More button or its title opening
-    /// `FEmusic_listen_again`, not the title, which comes translated. Drawn in two rows
-    /// when it arrives as cards.
+    /// `FEmusic_listen_again`, or by its thumbnail being the account's own channel (`own`),
+    /// not the title, which comes translated. Drawn in two rows when it arrives as cards.
     #[serde(default)]
     pub speed_dial: bool,
     pub kind: ShelfKind,
@@ -226,7 +254,7 @@ mod quick_picks_tests {
     use super::{Shelf, ShelfKind, quick_picks};
 
     fn shelf(title: &str, songs: bool) -> Shelf {
-        let kind = if songs { ShelfKind::Songs { tracks: vec![], rows: 4 } } else { ShelfKind::Cards(vec![]) };
+        let kind = if songs { ShelfKind::Songs { tracks: vec![], rows: 4, episodes: false } } else { ShelfKind::Cards(vec![]) };
         Shelf { title: title.into(), strapline: None, strap_thumb: None, own: false, speed_dial: false, kind }
     }
 
@@ -237,6 +265,13 @@ mod quick_picks_tests {
         assert_eq!(quick_picks(&[shelf("Listen again", false), shelf("Covers", true)], "en"), None);
         assert_eq!(quick_picks(&[shelf("もう一度聴く", false), shelf("曲のミックス", true), shelf("カバー", true)], "ja"), Some(1));
         assert_eq!(quick_picks(&[shelf("Mixed for you", false)], "ja"), None);
+    }
+
+    #[test]
+    fn older_cached_song_shelves_default_to_songs() {
+        let json = r#"{"title":"Song mixes","strapline":null,"strap_thumb":null,"kind":{"Songs":{"tracks":[],"rows":4}}}"#;
+        let parsed: Shelf = serde_json::from_str(json).unwrap();
+        assert!(matches!(parsed.kind, ShelfKind::Songs { episodes: false, rows: 4, .. }));
     }
 }
 

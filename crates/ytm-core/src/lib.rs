@@ -5,6 +5,7 @@
 
 #[macro_use]
 pub mod i18n;
+pub mod cache;
 pub mod client;
 pub mod innertube;
 pub mod jam;
