@@ -631,9 +631,15 @@ impl Resolver {
         let vd = self.api.visitor_data(false).await?;
         match innertube::hls_audio(&self.http(), video_id, &vd).await {
             Ok(s) => Ok(s),
-            Err(e) if needs_account(&e) => Err(e),
+            Err(e) if needs_account(&e) || crate::ytmapi::is_bot_check_error(&e) => Err(e),
+            Err(e) if crate::ytmapi::is_network_error(&e) => {
+                log::info!("visionOS player (HLS): transport error ({e:#}); resetting pool and retrying");
+                crate::proxy::reset_http_pool();
+                innertube::hls_audio(&self.http(), video_id, &vd).await
+            }
             Err(e) => {
                 log::info!("visionOS player (HLS): {e:#}; retrying with new visitor data");
+                self.api.invalidate_visitor_data();
                 let vd = self.api.visitor_data(true).await?;
                 innertube::hls_audio(&self.http(), video_id, &vd).await
             }
@@ -644,9 +650,15 @@ impl Resolver {
         let vd = self.api.visitor_data(false).await?;
         match innertube::hls_audio_playlist_url(&self.http(), video_id, &vd).await {
             Ok(s) => Ok(s),
-            Err(e) if needs_account(&e) => Err(e),
+            Err(e) if needs_account(&e) || crate::ytmapi::is_bot_check_error(&e) => Err(e),
+            Err(e) if crate::ytmapi::is_network_error(&e) => {
+                log::info!("visionOS player (HLS playlist): transport error ({e:#}); resetting pool and retrying");
+                crate::proxy::reset_http_pool();
+                innertube::hls_audio_playlist_url(&self.http(), video_id, &vd).await
+            }
             Err(e) => {
                 log::info!("visionOS player (HLS playlist): {e:#}; retrying with new visitor data");
+                self.api.invalidate_visitor_data();
                 let vd = self.api.visitor_data(true).await?;
                 innertube::hls_audio_playlist_url(&self.http(), video_id, &vd).await
             }
@@ -657,10 +669,16 @@ impl Resolver {
         let vd = self.api.visitor_data(false).await?;
         match innertube::audio_stream(&self.http(), video_id, &vd, want).await {
             Ok(s) => Ok(s),
-            Err(e) if needs_account(&e) => Err(e),
+            Err(e) if needs_account(&e) || crate::ytmapi::is_bot_check_error(&e) => Err(e),
+            Err(e) if crate::ytmapi::is_network_error(&e) => {
+                log::info!("visionOS player: transport error ({e:#}); resetting pool and retrying");
+                crate::proxy::reset_http_pool();
+                innertube::audio_stream(&self.http(), video_id, &vd, want).await
+            }
             Err(e) => {
                 // A stale/flagged visitor ID is the usual cause; retry once with a fresh one.
                 log::info!("visionOS player: {e:#}; retrying with new visitor data");
+                self.api.invalidate_visitor_data();
                 let vd = self.api.visitor_data(true).await?;
                 innertube::audio_stream(&self.http(), video_id, &vd, want).await
             }
@@ -671,9 +689,15 @@ impl Resolver {
         let vd = self.api.visitor_data(false).await?;
         match innertube::audio_stream_with_quality(&self.http(), video_id, &vd, quality).await {
             Ok(s) => Ok(s),
-            Err(e) if needs_account(&e) => Err(e),
+            Err(e) if needs_account(&e) || crate::ytmapi::is_bot_check_error(&e) => Err(e),
+            Err(e) if crate::ytmapi::is_network_error(&e) => {
+                log::info!("visionOS player: transport error ({e:#}); resetting pool and retrying");
+                crate::proxy::reset_http_pool();
+                innertube::audio_stream_with_quality(&self.http(), video_id, &vd, quality).await
+            }
             Err(e) => {
                 log::info!("visionOS player: {e:#}; retrying with new visitor data");
+                self.api.invalidate_visitor_data();
                 let vd = self.api.visitor_data(true).await?;
                 innertube::audio_stream_with_quality(&self.http(), video_id, &vd, quality).await
             }

@@ -404,6 +404,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        viewModelScope.launch {
+            var lastNoticeId = PlaybackRuntimeState.playbackNotice.value?.first ?: 0L
+            PlaybackRuntimeState.playbackNotice.collect { notice ->
+                if (notice != null && notice.first != lastNoticeId) {
+                    lastNoticeId = notice.first
+                    toastState.value = notice.second
+                }
+            }
+        }
     }
 
     private fun observeCurrentTrackChanges() {

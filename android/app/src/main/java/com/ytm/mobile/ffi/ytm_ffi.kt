@@ -781,6 +781,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_normalize_sync_room_code(
     ): Int
+    external fun uniffi_ytm_ffi_checksum_func_notify_network_changed(
+    ): Int
     external fun uniffi_ytm_ffi_checksum_func_search_all(
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_search_tracks(
@@ -955,6 +957,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_ytm_ffi_fn_func_normalize_sync_room_code(`input`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_func_notify_network_changed(uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_ytm_ffi_fn_func_search_all(`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_search_tracks(`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1117,6 +1121,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_func_normalize_sync_room_code() and 0xFFFF) != 51098) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_func_notify_network_changed() and 0xFFFF) != 2495) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_func_search_all() and 0xFFFF) != 57219) {
@@ -5745,6 +5752,19 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
 }
     )
     }
+    
+
+        /**
+         * Notify Rust core that Android changed network interfaces (e.g. Wi-Fi ↔ 4G/5G):
+         * resets pooled HTTP connections and clears transient visitor-ID failure backoff.
+         */ fun `notifyNetworkChanged`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_notify_network_changed(
+    
+        _status)
+}
+    
     
 
         /**

@@ -175,12 +175,19 @@ static CIRCUIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 static HTTP: std::sync::RwLock<Option<reqwest::Client>> = std::sync::RwLock::new(None);
 
 /// The client for YouTube Music and its streams. It's rebuilt when `new_circuit`
-/// picks another exit: pooled connections would otherwise stay on the old one.
+/// picks another exit or when `reset_http_pool` flushes stale mobile sockets.
 pub fn http() -> reqwest::Client {
     if let Some(c) = HTTP.read().unwrap().as_ref() {
         return c.clone();
     }
     HTTP.write().unwrap().get_or_insert_with(|| build_for(CIRCUIT.load(std::sync::atomic::Ordering::Relaxed))).clone()
+}
+
+/// Drop the pooled HTTP client so the next request opens fresh TCP/TLS connections.
+/// Useful on mobile after switching between Wi-Fi and cellular networks or recovering
+/// from a half-open idle socket.
+pub fn reset_http_pool() {
+    *HTTP.write().unwrap() = None;
 }
 
 /// How long finding and reaching YouTube's servers may take, proxy or not. On a slow
@@ -190,7 +197,8 @@ pub const CONNECT: Duration = Duration::from_secs(15);
 /// How long the client for YouTube Music waits.
 fn waits(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     b.connect_timeout(CONNECT)
-        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(20))
         // A server that stops sending mid-response; streams have their own, tighter check.
         .read_timeout(Duration::from_secs(30))
 }

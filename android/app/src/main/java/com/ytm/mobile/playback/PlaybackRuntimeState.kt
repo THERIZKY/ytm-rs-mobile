@@ -43,6 +43,9 @@ object PlaybackRuntimeState {
     private val _sleepTimerPausedEvent = MutableStateFlow(0L)
     val sleepTimerPausedEvent: StateFlow<Long> = _sleepTimerPausedEvent.asStateFlow()
 
+    private val _playbackNotice = MutableStateFlow<Pair<Long, String>?>(null)
+    val playbackNotice: StateFlow<Pair<Long, String>?> = _playbackNotice.asStateFlow()
+
     fun setAudioSessionId(sessionId: Int) {
         _audioSessionId.value = sessionId
     }
@@ -57,5 +60,10 @@ object PlaybackRuntimeState {
 
     fun emitSleepTimerPaused() {
         _sleepTimerPausedEvent.value = System.currentTimeMillis()
+    }
+
+    fun emitPlaybackNotice(message: String) {
+        if (message.isBlank()) return
+        _playbackNotice.value = System.nanoTime() to message
     }
 }

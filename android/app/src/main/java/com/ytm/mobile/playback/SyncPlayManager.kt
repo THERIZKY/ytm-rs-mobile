@@ -12,6 +12,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.ytm.mobile.ffi.FfiException
+import com.ytm.mobile.data.YtmRepository
 import com.ytm.mobile.ffi.FfiSyncCloseReason
 import com.ytm.mobile.ffi.FfiSyncCommand
 import com.ytm.mobile.ffi.FfiSyncEvent
@@ -1312,7 +1313,8 @@ object SyncPlayManager {
                 if (prevHandle != null && prevHandle != newHandle && isActive) {
                     val caps = cm.getNetworkCapabilities(network)
                     if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) {
-                        Log.i(TAG, "Network changed ($prevHandle -> $newHandle); reconnecting Sync Play")
+                        Log.i(TAG, "Network changed ($prevHandle -> $newHandle); flushing HTTP pool and reconnecting Sync Play")
+                        YtmRepository.notifyNetworkChanged()
                         runCatching { activeSession?.reconnectNow() }
                     }
                 }

@@ -15,6 +15,7 @@ import com.ytm.mobile.ffi.getPlaylistOrAlbum
 import com.ytm.mobile.ffi.getRadio
 import com.ytm.mobile.ffi.getRadioQueue
 import com.ytm.mobile.ffi.getStreamUrlWithQuality
+import com.ytm.mobile.ffi.notifyNetworkChanged
 import com.ytm.mobile.ffi.searchAll
 import com.ytm.mobile.ffi.searchTracks
 import kotlinx.coroutines.Dispatchers
@@ -80,10 +81,14 @@ object YtmRepository {
             getRadioQueue(videoId)
         }
 
+    fun notifyNetworkChanged() {
+        runCatching { com.ytm.mobile.ffi.notifyNetworkChanged() }
+    }
+
     fun formatError(error: Throwable): String = when (error) {
         is FfiException.Network -> "Network error: ${error.msg}"
         is FfiException.Unplayable -> error.reason.ifBlank { "Track unplayable (${error.status})" }
-        is FfiException.RateLimited -> "YouTube Music rate-limited the request. Try again shortly."
+        is FfiException.RateLimited -> error.msg.ifBlank { "YouTube Music rate-limited the request. Try again shortly." }
         is FfiException.Api -> error.msg.ifBlank { "YouTube Music API error (HTTP ${error.status})" }
         is FfiException.Init -> "Core initialization failed: ${error.msg}"
         is FfiException.Internal -> error.msg

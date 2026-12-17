@@ -308,6 +308,12 @@ impl fmt::Display for FfiError {
 impl std::error::Error for FfiError {}
 
 fn map_error(e: anyhow::Error) -> FfiError {
+    if ytmapi::is_bot_check_error(&e) {
+        return FfiError::RateLimited { msg: proxy::BotCheck.to_string() };
+    }
+    if let Some(unavail) = e.downcast_ref::<ytmapi::Unavailable>() {
+        return FfiError::Api { status: 451, msg: unavail.to_string() };
+    }
     if let Some(refused) = e.downcast_ref::<innertube::Refused>() {
         return FfiError::Unplayable { status: refused.status.clone(), reason: refused.reason.clone() };
     }
@@ -316,6 +322,9 @@ fn map_error(e: anyhow::Error) -> FfiError {
             return FfiError::RateLimited { msg: api.to_string() };
         }
         return FfiError::Api { status: api.status, msg: api.msg.clone() };
+    }
+    if ytmapi::is_network_error(&e) {
+        return FfiError::Network { msg: format!("{e:#}") };
     }
     let msg = format!("{e:#}");
     let lower = msg.to_ascii_lowercase();
@@ -696,6 +705,18 @@ pub fn init_client(config: FfiConfig) -> Result<(), FfiError> {
     let client = Arc::new(CoreClient::new(to_core_config(config)).map_err(|e| FfiError::Init { msg: format!("{e:#}") })?);
     *DEFAULT_CLIENT.write().unwrap_or_else(|e| e.into_inner()) = Some(client);
     Ok(())
+}
+
+/// Notify Rust core that Android changed network interfaces (e.g. Wi-Fi ↔ 4G/5G):
+/// resets pooled HTTP connections and clears transient visitor-ID failure backoff.
+#[uniffi::export]
+pub fn notify_network_changed() {
+    proxy::reset_http_pool();
+    if let Ok(guard) = DEFAULT_CLIENT.read()
+        && let Some(client) = guard.as_ref()
+    {
+        client.api().clear_web_backoff();
+    }
 }
 
 /// Search YouTube Music songs by query string.
@@ -1502,6 +1523,12 @@ mod tests {
 
         let api_err: anyhow::Error = ytmapi::ApiError { status: 500, msg: "Oops".into() }.into();
         assert_eq!(map_error(api_err), FfiError::Api { status: 500, msg: "Oops".into() });
+
+        let bot_err: anyhow::Error = proxy::BotCheck.into();
+        assert!(matches!(map_error(bot_err), FfiError::RateLimited { msg } if msg.contains("bot")));
+
+        let unavail_err: anyhow::Error = ytmapi::Unavailable.into();
+        assert!(matches!(map_error(unavail_err), FfiError::Api { status: 451, .. }));
     }
 
     #[test]

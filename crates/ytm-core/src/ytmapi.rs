@@ -18,8 +18,21 @@ const ORIGIN: &str = "https://music.youtube.com";
 const FALLBACK_VERSION: &str = "1.20261006.10.00";
 /// How long a scraped client version (and visitor ID) is trusted before re-reading it.
 const REFRESH: Duration = Duration::from_secs(24 * 3600);
+/// Minimum interval between forced (`fresh = true`) visitor ID refreshes unless explicitly
+/// invalidated, avoiding hammering music.youtube.com during rapid skips or parallel calls.
+const MIN_FRESH_INTERVAL_SECS: u64 = 30;
+/// Short backoff after a failed web/visitor fetch so offline bursts don't spam while still
+/// recovering quickly once a mobile network comes back online.
+const FAIL_BACKOFF_SECS: u64 = 5;
 /// Accepts YouTube's cookie consent, so anonymous requests get content, not a consent page.
 const CONSENT: &str = "SOCS=CAISAiAD";
+
+#[derive(Clone, Debug)]
+enum LastWebError {
+    BotCheck,
+    Unavailable,
+    Other(String),
+}
 
 /// Client version and visitor ID read from music.youtube.com, cached on disk.
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -45,6 +58,13 @@ pub struct Api {
     /// When reading the page last failed (unix seconds): offline, every call would
     /// otherwise fetch it again first.
     failed_at: std::sync::atomic::AtomicU64,
+    /// Set when an API error indicates the cached visitor ID is invalid/expired and must
+    /// be re-fetched even within `MIN_FRESH_INTERVAL_SECS`.
+    visitor_invalidated: std::sync::atomic::AtomicBool,
+    /// Most recent failure when fetching `Web` (visitor ID / client version), preserved so
+    /// callers see accurate errors (`BotCheck`, `Unavailable`, transport cause) rather than
+    /// a generic visitor ID error.
+    last_web_err: RwLock<Option<LastWebError>>,
     /// A signed-in request was answered as signed out (see `take_signed_out`).
     signed_out: std::sync::atomic::AtomicBool,
     /// YouTube refuses the odd signed-in request (403) and takes it when sent again a
@@ -65,7 +85,7 @@ pub struct Api {
 /// music.youtube.com's "not available in your area" page, served to addresses in a
 /// country without YouTube Music (most Tor exits): the API then answers with no songs.
 #[derive(Debug)]
-struct Unavailable;
+pub struct Unavailable;
 
 impl std::fmt::Display for Unavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -116,6 +136,8 @@ impl Api {
             checked: Default::default(),
             unavailable: Default::default(),
             failed_at: Default::default(),
+            visitor_invalidated: Default::default(),
+            last_web_err: RwLock::new(None),
             signed_out: Default::default(),
             paused_until: Default::default(),
             refusals: Default::default(),
@@ -140,6 +162,21 @@ impl Api {
 
     pub fn locale(&self) -> Locale {
         *self.locale.read().unwrap()
+    }
+
+    /// Mark the cached visitor ID as stale/invalid so the next call fetches a fresh one.
+    pub fn invalidate_visitor_data(&self) {
+        self.visitor_invalidated.store(true, Relaxed);
+        self.failed_at.store(0, Relaxed);
+    }
+
+    /// Clear short failure backoff (e.g., when mobile connectivity changes Wi-Fi ↔ 4G/5G).
+    pub fn clear_web_backoff(&self) {
+        self.failed_at.store(0, Relaxed);
+        let mut err = self.last_web_err.write().unwrap();
+        if !matches!(*err, Some(LastWebError::Unavailable)) {
+            *err = None;
+        }
     }
 
     pub fn account(&self) -> Option<Arc<Session>> {
@@ -302,16 +339,29 @@ impl Api {
         // Tor changes exit every ten minutes or so, so check about as often there.
         let refresh = if crate::proxy::can_switch_exit() { 9 * 60 } else { REFRESH.as_secs() };
         let unchecked = crate::proxy::active().resolve().is_some() && !self.checked.load(Relaxed);
-        let stale = unchecked || slot.as_ref().is_none_or(|w| fresh || now.saturating_sub(w.at) > refresh || w.visitor_data.is_empty());
-        let backing_off = now.saturating_sub(self.failed_at.load(Relaxed)) < 30;
-        if stale && !(backing_off && !unchecked) {
+        let force_invalidated = self.visitor_invalidated.load(Relaxed);
+        let has_cached = slot.as_ref().is_some_and(|w| !w.visitor_data.is_empty());
+        let recently_fetched = slot.as_ref().is_some_and(|w| !w.visitor_data.is_empty() && now.saturating_sub(w.at) < MIN_FRESH_INTERVAL_SECS);
+        let want_fresh = force_invalidated || (fresh && !recently_fetched);
+        let stale = unchecked || !has_cached || want_fresh || slot.as_ref().is_none_or(|w| now.saturating_sub(w.at) > refresh);
+        let backing_off = now.saturating_sub(self.failed_at.load(Relaxed)) < FAIL_BACKOFF_SECS;
+        if stale && (!backing_off || unchecked || force_invalidated) {
+            let cached_version = slot
+                .as_ref()
+                .map(|w| w.version.as_str())
+                .filter(|v| !v.is_empty())
+                .unwrap_or(FALLBACK_VERSION)
+                .to_owned();
             let mut switched = false;
             loop {
-                match self.read_web().await {
+                match self.fetch_web_resilient(&cached_version).await {
                     Ok(w) => {
-                        let _ = std::fs::write(&self.file, serde_json::to_vec(&w).unwrap_or_default());
+                        let _ = crate::cache::write_atomic(&self.file, &serde_json::to_vec(&w).unwrap_or_default());
                         *slot = Some(w);
                         self.unavailable.store(false, Relaxed);
+                        self.visitor_invalidated.store(false, Relaxed);
+                        self.failed_at.store(0, Relaxed);
+                        *self.last_web_err.write().unwrap() = None;
                     }
                     Err(e) if e.is::<Unavailable>() => {
                         // Once per check: a working exit that fails again right away won't be fixed by more.
@@ -320,14 +370,18 @@ impl Api {
                         }
                         log::warn!("{e}");
                         self.unavailable.store(true, Relaxed);
+                        *self.last_web_err.write().unwrap() = Some(LastWebError::Unavailable);
                     }
                     Err(e) => {
                         log::warn!("couldn't read music.youtube.com: {e:#}");
-                        self.failed_at.store(now, Relaxed);
+                        self.failed_at.store(crate::unix_secs(), Relaxed);
                         // Google's bot check says nothing of the region: an earlier verdict
                         // would show in its place.
                         if e.is::<BotCheck>() {
                             self.unavailable.store(false, Relaxed);
+                            *self.last_web_err.write().unwrap() = Some(LastWebError::BotCheck);
+                        } else {
+                            *self.last_web_err.write().unwrap() = Some(LastWebError::Other(format!("{e:#}")));
                         }
                     }
                 }
@@ -338,12 +392,69 @@ impl Api {
         slot.clone().unwrap_or_else(|| Web { version: FALLBACK_VERSION.into(), ..Default::default() })
     }
 
+    /// Fetch client version and visitor ID with short exponential backoff retries, stale
+    /// HTTP pool recovery on mobile network switches, and a lightweight InnerTube
+    /// `/youtubei/v1/visitor_id` fallback if the ~1 MB HTML page fails or hits consent.
+    async fn fetch_web_resilient(&self, fallback_version: &str) -> anyhow::Result<Web> {
+        const BACKOFF_MS: [u64; 2] = [250, 750];
+        let mut last_err: Option<anyhow::Error> = None;
+
+        for attempt in 0..=BACKOFF_MS.len() {
+            match self.read_web().await {
+                Ok(w) => return Ok(w),
+                Err(e) if e.is::<Unavailable>() => return Err(e),
+                Err(e) if e.is::<BotCheck>() => {
+                    // On shared mobile CGNAT IPs, GET music.youtube.com can redirect to /sorry/
+                    // while InnerTube's lightweight visitor_id endpoint still answers cleanly.
+                    match self.read_visitor_id_api(fallback_version).await {
+                        Ok(w) => {
+                            log::info!("music.youtube.com hit bot check; obtained visitor ID via InnerTube visitor_id API");
+                            return Ok(w);
+                        }
+                        Err(api_err) => {
+                            log::warn!("InnerTube visitor_id fallback also failed after bot check: {api_err:#}");
+                            return Err(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    // Lightweight ~300-byte JSON fallback: succeeds even when the full HTML page
+                    // drops on slow mobile connections, serves a consent stub, or omits ytcfg.
+                    match self.read_visitor_id_api(fallback_version).await {
+                        Ok(w) => {
+                            log::info!("read_web failed ({e:#}); obtained visitor ID via InnerTube visitor_id API");
+                            return Ok(w);
+                        }
+                        Err(api_err) if api_err.is::<BotCheck>() => return Err(api_err),
+                        Err(api_err) => {
+                            let transport = is_transport_error(&e) || is_transport_error(&api_err);
+                            if transport {
+                                // Flush half-open idle sockets (common after Wi-Fi <-> 4G/5G handoff).
+                                crate::proxy::reset_http_pool();
+                            }
+                            log::debug!("visitor ID fetch attempt {} failed (web: {e:#}; api: {api_err:#})", attempt + 1);
+                            last_err = Some(e);
+                        }
+                    }
+                }
+            }
+
+            if let Some(&wait_ms) = BACKOFF_MS.get(attempt) {
+                tokio::time::sleep(Duration::from_millis(wait_ms + crate::unix_ms() % 120)).await;
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("couldn't get a YouTube visitor ID")))
+    }
+
     async fn read_web(&self) -> anyhow::Result<Web> {
         let resp = crate::proxy::http()
             .get(ORIGIN)
             .header("User-Agent", webmusic::UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
             .header("Cookie", CONSENT)
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(15))
             .send()
             .await
             .map_err(sent)?
@@ -370,11 +481,55 @@ impl Api {
         Ok(Web { version, visitor_data, at: crate::unix_secs() })
     }
 
+    /// Lightweight fallback via YouTube Music's own `/youtubei/v1/visitor_id` JSON endpoint.
+    async fn read_visitor_id_api(&self, fallback_version: &str) -> anyhow::Result<Web> {
+        let version = if fallback_version.is_empty() { FALLBACK_VERSION } else { fallback_version };
+        let locale = self.locale();
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": version,
+                    "platform": "DESKTOP",
+                    "originalUrl": ORIGIN,
+                    "hl": locale.hl,
+                    "gl": locale.gl,
+                }
+            }
+        });
+        let resp = crate::proxy::http()
+            .post(format!("{ORIGIN}/youtubei/v1/visitor_id?prettyPrint=false"))
+            .header("User-Agent", webmusic::UA)
+            .header("Origin", ORIGIN)
+            .header("X-Origin", ORIGIN)
+            .header("Referer", format!("{ORIGIN}/"))
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", version)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cookie", CONSENT)
+            .timeout(Duration::from_secs(12))
+            .json(&body)
+            .send()
+            .await
+            .map_err(sent)?
+            .error_for_status()?;
+        let v: Value = resp.json().await?;
+        let visitor_data = parse_visitor_id_response(&v).ok_or_else(|| anyhow::anyhow!("no visitorData in visitor_id response"))?;
+        Ok(Web { version: version.to_owned(), visitor_data, at: crate::unix_secs() })
+    }
+
     /// An anonymous visitor ID (the visionOS player needs one too).
     pub async fn visitor_data(&self, fresh: bool) -> anyhow::Result<String> {
         let w = self.web(fresh).await;
-        anyhow::ensure!(!w.visitor_data.is_empty(), "couldn't get a YouTube visitor ID");
-        Ok(w.visitor_data)
+        if !w.visitor_data.is_empty() {
+            return Ok(w.visitor_data);
+        }
+        match self.last_web_err.read().unwrap().clone() {
+            Some(LastWebError::BotCheck) => Err(anyhow::Error::new(BotCheck)),
+            Some(LastWebError::Unavailable) => Err(anyhow::Error::new(Unavailable)),
+            Some(LastWebError::Other(msg)) => Err(anyhow::anyhow!("couldn't get a YouTube visitor ID ({msg})")),
+            None => Err(anyhow::anyhow!("couldn't get a YouTube visitor ID")),
+        }
     }
 
     /// POST `body` to `/youtubei/v1/<endpoint>`. `auth`: as the signed-in account, when
@@ -453,6 +608,12 @@ impl Api {
         for (i, wait) in [500, 1_500, 3_000].into_iter().enumerate() {
             let stale = last.downcast_ref::<ApiError>().is_some_and(|a| a.status == 400);
             let fresh = stale || i == 2;
+            if stale {
+                self.invalidate_visitor_data();
+            }
+            if is_transport_error(&last) {
+                crate::proxy::reset_http_pool();
+            }
             log::debug!("{endpoint}: {last:#}; trying again{}", if fresh { " with a fresh visitor ID" } else { "" });
             tokio::time::sleep(Duration::from_millis(wait + crate::unix_ms() % 300)).await;
             match self.call_once(endpoint, body, None, fresh).await {
@@ -692,13 +853,35 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+fn parse_visitor_id_response(v: &Value) -> Option<String> {
+    v["responseContext"]["visitorData"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn is_transport_error(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<reqwest::Error>()
+        .is_some_and(|r| !crate::proxy::hit_bot_check(r) && (r.is_timeout() || r.is_connect() || r.is_body() || r.is_request()))
+}
+
+/// Whether `e` is a network / HTTP transport error (as opposed to an API/bot-check refusal).
+pub fn is_network_error(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<reqwest::Error>().is_some_and(|r| !crate::proxy::hit_bot_check(r))
+}
+
+/// Whether `e` is Google's bot check (either directly [`BotCheck`] or wrapped inside `reqwest::Error`).
+pub fn is_bot_check_error(e: &anyhow::Error) -> bool {
+    e.is::<BotCheck>() || e.downcast_ref::<reqwest::Error>().is_some_and(|r| crate::proxy::hit_bot_check(r))
+}
+
 fn is_retryable(e: &anyhow::Error) -> bool {
     match e.downcast_ref::<ApiError>() {
         Some(a) => a.status == 400 || a.status == 403 || a.status == 429 || a.status >= 500,
         // Not a failed connect: offline, every try fails the same way and only holds the
         // page up (about 15 s on Windows, where each refused connect takes 2 s). The page
         // says so at once, and reloads by itself once YouTube Music answers again.
-        None => e.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout),
+        // Mid-connection resets/body drops on mobile handoff (not `is_connect`) still retry.
+        None => e
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|r| !crate::proxy::hit_bot_check(r) && (r.is_timeout() || ((r.is_body() || r.is_request()) && !r.is_connect()))),
     }
 }
 
@@ -904,6 +1087,43 @@ mod tests {
         assert_eq!(between(html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\""), Some("1.20261006.10.00"));
         assert_eq!(between(html, "\"VISITOR_DATA\":\"", "\""), Some("Cgt4eXo%3D"));
         assert_eq!(between(html, "\"MISSING\":\"", "\""), None);
+    }
+
+    #[test]
+    fn parses_visitor_id_api_response() {
+        let ok = json!({"responseContext": {"visitorData": "CgtEd2RSYkNhdUR6TSjbsZDZBg%3D%3D"}});
+        assert_eq!(parse_visitor_id_response(&ok).as_deref(), Some("CgtEd2RSYkNhdUR6TSjbsZDZBg%3D%3D"));
+        assert_eq!(parse_visitor_id_response(&json!({"responseContext": {"visitorData": ""}})), None);
+        assert_eq!(parse_visitor_id_response(&json!({})), None);
+    }
+
+    #[tokio::test]
+    async fn visitor_data_surfaces_bot_check_and_reuses_recent_cache() {
+        let dir = std::env::temp_dir().join(format!("ytm-rs-vd-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = Api::new(&dir);
+
+        // Simulate a failed cold fetch caused by Google's bot check within the backoff window.
+        api.failed_at.store(crate::unix_secs(), Relaxed);
+        *api.last_web_err.write().unwrap() = Some(LastWebError::BotCheck);
+        let err = api.visitor_data(false).await.unwrap_err();
+        assert!(err.is::<BotCheck>(), "expected BotCheck error, got: {err:#}");
+
+        // Once a fresh visitor ID is cached, `fresh = true` within MIN_FRESH_INTERVAL_SECS
+        // reuses it without hitting the network again.
+        *api.web.lock().await = Some(Web {
+            version: FALLBACK_VERSION.into(),
+            visitor_data: "CgtCachedVisitor123".into(),
+            at: crate::unix_secs(),
+        });
+        assert_eq!(api.visitor_data(true).await.unwrap(), "CgtCachedVisitor123");
+
+        // Clearing backoff resets transient error state.
+        api.clear_web_backoff();
+        assert_eq!(api.failed_at.load(Relaxed), 0);
+        assert!(api.last_web_err.read().unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

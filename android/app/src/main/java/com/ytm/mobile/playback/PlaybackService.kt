@@ -5,10 +5,14 @@ import android.content.Intent
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
@@ -32,9 +36,14 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytm.mobile.MainActivity
 import com.ytm.mobile.data.AppSettings
+import com.ytm.mobile.data.AudioQualityPref
+import com.ytm.mobile.data.DownloadedTrack
 import com.ytm.mobile.data.LocalStorage
+import com.ytm.mobile.data.LocalizationManager
 import com.ytm.mobile.data.OfflineDownloadManager
 import com.ytm.mobile.data.YtmRepository
+import com.ytm.mobile.ffi.FfiException
+import com.ytm.mobile.ffi.FfiStreamInfo
 import com.ytm.mobile.ffi.FfiStreamKind
 import com.ytm.mobile.ffi.FfiTrack
 import kotlinx.coroutines.CancellationException
@@ -49,6 +58,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicReference
 
@@ -74,6 +84,7 @@ class PlaybackService : MediaSessionService() {
 
     private lateinit var localStorage: LocalStorage
     private lateinit var audioManager: AudioManager
+    private lateinit var powerManager: PowerManager
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var forwardingPlayer: YtmForwardingPlayer
     private var mediaSession: MediaSession? = null
@@ -83,11 +94,69 @@ class PlaybackService : MediaSessionService() {
 
     private var serviceCreatedAtElapsedMs: Long = 0L
     private var resolveJob: Job? = null
+    private var preResolveJob: Job? = null
+    private var preResolveMonitorJob: Job? = null
+    private var endOfTrackAdvanceJob: Job? = null
     private var radioTailJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var bluetoothResumeJob: Job? = null
     private var autoMixSeededKey: Pair<Long, String>? = null
-    private var hlsFallbackAttemptedForTrackId: String? = null
+    private var radioFetchInFlightKey: Pair<Long, String>? = null
+
+    // Anti-double-skip, per-track error recovery, and consecutive auto-skip protection
+    private var activePlaybackToken: Long = 0L
+    private var lastHandledEndedToken: Long = -1L
+    private var perTrackErrorRetryCount: Int = 0
+    private var consecutiveAutoSkipCount: Int = 0
+
+    // Short-lived pre-resolved stream cache for instantaneous Up Next transitions
+    @Volatile
+    private var preResolvedNext: PreResolvedTrack? = null
+
+    @Volatile
+    private var preResolveInFlightVideoId: String? = null
+
+    // Network-change tracking (flushes stale Rust HTTP sockets & IP-bound pre-resolved URLs)
+    private var connectivityManager: ConnectivityManager? = null
+    private var serviceNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var currentNetworkHandle: Long? = null
+
+    private data class PreResolvedTrack(
+        val videoId: String,
+        val quality: AudioQualityPref,
+        val preferHls: Boolean,
+        val offlineEntry: DownloadedTrack?,
+        val streamInfo: FfiStreamInfo?,
+        val cachedAtElapsedMs: Long,
+        val networkHandle: Long?,
+    ) {
+        fun isValidFor(
+            targetVideoId: String,
+            targetQuality: AudioQualityPref,
+            targetPreferHls: Boolean,
+            activeNetworkHandle: Long?,
+        ): Boolean {
+            if (videoId != targetVideoId) return false
+            if (offlineEntry != null) {
+                return File(offlineEntry.filePath).let { it.exists() && it.length() > 0L }
+            }
+            val info = streamInfo ?: return false
+            if (quality != targetQuality || preferHls != targetPreferHls) return false
+            // YouTube googlevideo URLs can be IP-bound; drop cache if mobile switched Wi-Fi <-> 4G/5G.
+            if (networkHandle != null && activeNetworkHandle != null && networkHandle != activeNetworkHandle) {
+                return false
+            }
+            if (SystemClock.elapsedRealtime() - cachedAtElapsedMs > PRE_RESOLVE_TTL_MS) return false
+            val expiresAtSec = info.expiresAtUnix?.toLong()
+            if (expiresAtSec != null) {
+                val nowSec = System.currentTimeMillis() / 1000L
+                if (nowSec >= expiresAtSec - STREAM_EXPIRY_SAFETY_MARGIN_SECS) return false
+            }
+            return true
+        }
+    }
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -131,6 +200,7 @@ class PlaybackService : MediaSessionService() {
         serviceCreatedAtElapsedMs = SystemClock.elapsedRealtime()
         localStorage = LocalStorage(this)
         audioManager = getSystemService(AudioManager::class.java)
+        powerManager = getSystemService(PowerManager::class.java)
         OfflineDownloadManager.initialize(this)
 
         val cache = AudioCacheManager.getOrCreateCache(this, currentSettings.streamCacheLimitMb)
@@ -164,6 +234,7 @@ class PlaybackService : MediaSessionService() {
             )
             .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
         exoPlayer.addListener(playerListener)
@@ -259,10 +330,64 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
+        registerServiceNetworkMonitor()
 
         observeQueueCommands()
         observeHostQueueListChanges()
+        observeNextTrackChanges()
         observeSettings()
+    }
+
+    private fun registerServiceNetworkMonitor() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        connectivityManager = cm
+        currentNetworkHandle = cm.activeNetwork?.networkHandle
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val newHandle = network.networkHandle
+                val prevHandle = currentNetworkHandle
+                currentNetworkHandle = newHandle
+                if (prevHandle != null && prevHandle != newHandle) {
+                    val caps = cm.getNetworkCapabilities(network)
+                    if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) {
+                        Log.i(TAG, "Network changed ($prevHandle -> $newHandle); resetting Rust HTTP pool and pre-resolve cache")
+                        YtmRepository.notifyNetworkChanged()
+                        preResolvedNext = null
+                        preResolveInFlightVideoId = null
+                    }
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            serviceNetworkCallback = callback
+        }.onFailure { Log.w(TAG, "Could not register service network callback", it) }
+    }
+
+    private fun unregisterServiceNetworkMonitor() {
+        val cb = serviceNetworkCallback ?: return
+        serviceNetworkCallback = null
+        runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+        connectivityManager = null
+    }
+
+    private fun observeNextTrackChanges() {
+        serviceScope.launch {
+            PlaybackQueueStore.state
+                .map { state ->
+                    val nextId = state.tracks.getOrNull(state.currentIndex + 1)?.id
+                    Triple(state.queueGeneration, state.currentIndex, nextId)
+                }
+                .distinctUntilChanged()
+                .collect { (_, index, nextId) ->
+                    if (index >= 0 && !SyncPlayManager.isGuestActive) {
+                        maybeExtendQueueWithRadio(index)
+                        if (nextId != null && exoPlayer.playbackState == Player.STATE_READY && exoPlayer.playWhenReady) {
+                            maybePreResolveNextTrack()
+                        }
+                    }
+                }
+        }
     }
 
     private fun observeQueueCommands() {
@@ -327,11 +452,17 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         SyncPlayManager.detachService()
+        unregisterServiceNetworkMonitor()
         runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
         resolveJob?.cancel()
+        preResolveJob?.cancel()
+        preResolveMonitorJob?.cancel()
+        endOfTrackAdvanceJob?.cancel()
         radioTailJob?.cancel()
         sleepTimerJob?.cancel()
         bluetoothResumeJob?.cancel()
+        preResolvedNext = null
+        preResolveInFlightVideoId = null
         PlaybackRuntimeState.setSleepTimer(SleepTimerState.Off)
         audioEffects.release()
         serviceScope.cancel()
@@ -494,10 +625,24 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
+                consecutiveAutoSkipCount = 0
+                perTrackErrorRetryCount = 0
                 SyncPlayManager.onPlayerStateReady()
+                if (!SyncPlayManager.isGuestActive) {
+                    val idx = PlaybackQueueStore.state.value.currentIndex
+                    if (idx >= 0) {
+                        maybeExtendQueueWithRadio(idx)
+                    }
+                    startPreResolveMonitor()
+                }
                 return
             }
             if (playbackState == Player.STATE_ENDED) {
+                if (exoPlayer.repeatMode == Player.REPEAT_MODE_ONE) {
+                    exoPlayer.seekTo(0L)
+                    exoPlayer.play()
+                    return
+                }
                 if (PlaybackRuntimeState.sleepTimer.value == SleepTimerState.EndOfTrack) {
                     exoPlayer.pause()
                     exoPlayer.volume = 1.0f
@@ -505,9 +650,17 @@ class PlaybackService : MediaSessionService() {
                     PlaybackRuntimeState.emitSleepTimerPaused()
                     return
                 }
-                if (!SyncPlayManager.isGuestActive && PlaybackQueueStore.state.value.hasNext) {
-                    skipToNext()
+                // Guest in Sync Play follows Host's transitions; otherwise (inactive or Host)
+                // ALWAYS auto-advance directly in PlaybackService even when screen is off.
+                if (SyncPlayManager.isGuestActive) {
+                    return
                 }
+                val token = activePlaybackToken
+                if (token == lastHandledEndedToken || resolveJob?.isActive == true) {
+                    return
+                }
+                lastHandledEndedToken = token
+                handleTrackEndedAutoAdvance(token)
             }
         }
 
@@ -516,27 +669,105 @@ class PlaybackService : MediaSessionService() {
             val track = queueState.currentTrack ?: return
             val stream = queueState.currentStream
             val resumePositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val failedToken = activePlaybackToken
 
-            // If googlevideo rejects a progressive stream (e.g. HTTP 403 / 1 MiB cutoff),
-            // retry once using HLS (itag 234) and resume from the last position.
-            if (!queueState.isPlayingOffline &&
-                stream?.kind == FfiStreamKind.PROGRESSIVE &&
-                hlsFallbackAttemptedForTrackId != track.id
-            ) {
-                Log.w(TAG, "Progressive stream failed for ${track.id}; retrying with HLS", error)
-                hlsFallbackAttemptedForTrackId = track.id
-                playQueueIndex(
-                    index = queueState.currentIndex,
-                    preferHls = true,
-                    startPositionMs = resumePositionMs,
-                    playWhenReady = exoPlayer.playWhenReady,
-                    isRemoteGuestSync = SyncPlayManager.isGuestActive,
+            // Up to 2 automatic recovery retries for online streams (handles HTTP 403 / 1 MiB
+            // progressive cutoffs, expired stream URLs, or mid-playback Wi-Fi <-> 4G drops).
+            if (!queueState.isPlayingOffline && perTrackErrorRetryCount < MAX_PLAYER_ERROR_RETRIES) {
+                perTrackErrorRetryCount++
+                val retryAttempt = perTrackErrorRetryCount
+                invalidatePreResolvedIfMatches(track.id)
+
+                val nextPreferHls = when {
+                    retryAttempt == 1 && stream?.kind == FfiStreamKind.PROGRESSIVE -> true
+                    retryAttempt == 1 -> false
+                    else -> stream?.kind != FfiStreamKind.HLS
+                }
+                Log.w(
+                    TAG,
+                    "Playback error for ${track.id} (retry $retryAttempt/$MAX_PLAYER_ERROR_RETRIES, preferHls=$nextPreferHls)",
+                    error,
                 )
+                if (retryAttempt >= 2) {
+                    YtmRepository.notifyNetworkChanged()
+                }
+                serviceScope.launch {
+                    if (retryAttempt >= 2) {
+                        delay(450L)
+                    }
+                    if (activePlaybackToken != failedToken) return@launch
+                    playQueueIndex(
+                        index = queueState.currentIndex,
+                        preferHls = nextPreferHls,
+                        startPositionMs = resumePositionMs,
+                        playWhenReady = true,
+                        isRemoteGuestSync = SyncPlayManager.isGuestActive,
+                        isErrorRetry = true,
+                        forceFreshResolve = true,
+                    )
+                }
                 return
             }
 
-            Log.e(TAG, "Playback error for ${track.id}", error)
-            PlaybackQueueStore.setError(error.localizedMessage ?: "Playback failed")
+            Log.e(TAG, "Playback permanently failed for ${track.id} after retries", error)
+            val reason = error.localizedMessage ?: "Playback failed"
+            handleUnplayableTrackFailure(
+                track = track,
+                failedIndex = queueState.currentIndex,
+                failedToken = failedToken,
+                reason = reason,
+                allowAutoSkip = !SyncPlayManager.isGuestActive,
+            )
+        }
+    }
+
+    private fun handleTrackEndedAutoAdvance(endedToken: Long) {
+        val state = PlaybackQueueStore.state.value
+        if (state.hasNext) {
+            playQueueIndex(
+                index = state.currentIndex + 1,
+                isAutoAdvance = true,
+            )
+            return
+        }
+        if (!state.autoMixEnabled || state.currentTrack == null) {
+            return
+        }
+        // End of radio queue reached while Auto-Mix is enabled: wait for any in-flight radio
+        // refill (or fetch a fresh batch immediately) and continue playback seamlessly.
+        endOfTrackAdvanceJob?.cancel()
+        val targetGeneration = state.queueGeneration
+        val seedTrackId = state.tracks.lastOrNull()?.id ?: state.currentTrack?.id ?: return
+        endOfTrackAdvanceJob = serviceScope.launch {
+            withTransientWakeLock("ytm:auto_advance_radio", 15_000L) {
+                try {
+                    if (radioTailJob?.isActive == true) {
+                        radioTailJob?.join()
+                    }
+                    var latest = PlaybackQueueStore.state.value
+                    if (latest.queueGeneration != targetGeneration || activePlaybackToken != endedToken || SyncPlayManager.isGuestActive) {
+                        return@withTransientWakeLock
+                    }
+                    if (!latest.hasNext) {
+                        fetchAndAppendRadioBatch(targetGeneration, seedTrackId, maxAttempts = 2)
+                        latest = PlaybackQueueStore.state.value
+                    }
+                    if (latest.queueGeneration == targetGeneration &&
+                        activePlaybackToken == endedToken &&
+                        !SyncPlayManager.isGuestActive &&
+                        latest.hasNext
+                    ) {
+                        playQueueIndex(
+                            index = latest.currentIndex + 1,
+                            isAutoAdvance = true,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Radio refill on STATE_ENDED failed for $seedTrackId", e)
+                }
+            }
         }
     }
 
@@ -566,11 +797,19 @@ class PlaybackService : MediaSessionService() {
         startPositionMs: Long = 0L,
         playWhenReady: Boolean = true,
         isRemoteGuestSync: Boolean = false,
+        isAutoAdvance: Boolean = false,
+        isErrorRetry: Boolean = false,
+        forceFreshResolve: Boolean = false,
     ) {
         val track = PlaybackQueueStore.selectIndex(index) ?: return
-        if (!preferHls) {
-            hlsFallbackAttemptedForTrackId = null
+        val myToken = ++activePlaybackToken
+        if (!isAutoAdvance && !isErrorRetry) {
+            consecutiveAutoSkipCount = 0
         }
+        if (!isErrorRetry) {
+            perTrackErrorRetryCount = 0
+        }
+        endOfTrackAdvanceJob?.cancel()
         forwardingPlayer.notifyQueueCommandsChanged()
         if (!isRemoteGuestSync) {
             maybeExtendQueueWithRadio(index)
@@ -584,98 +823,402 @@ class PlaybackService : MediaSessionService() {
 
         resolveJob?.cancel()
         resolveJob = serviceScope.launch {
-            try {
-                // 1. Offline-first check: play downloaded local file directly without touching Rust / internet!
-                val offlineEntry = OfflineDownloadManager.getValidOfflineTrackSuspend(
-                    context = this@PlaybackService,
-                    videoId = track.id,
-                )
-                if (offlineEntry != null) {
-                    withContext(Dispatchers.Main.immediate) {
-                        PlaybackQueueStore.setPlayingOffline()
-                        audioEffects.updateTrackLoudness(null)
-                        val mediaItem = TrackMediaMapper.toOfflineMediaItem(track, offlineEntry)
-                        val (effectivePosMs, effectivePlay) = if (isRemoteGuestSync) {
-                            SyncPlayManager.computeFreshStartPositionForGuest(track.id, startPositionMs)
-                        } else {
-                            startPositionMs to playWhenReady
-                        }
-                        val applyPlayback = {
-                            exoPlayer.volume = 1.0f
-                            exoPlayer.setMediaItem(mediaItem, effectivePosMs)
-                            exoPlayer.prepare()
-                            exoPlayer.playWhenReady = effectivePlay
-                        }
-                        if (isRemoteGuestSync) {
-                            SyncPlayManager.runWithRemoteSyncGuard(applyPlayback)
-                        } else {
-                            applyPlayback()
-                        }
-                        forwardingPlayer.notifyQueueCommandsChanged()
+            withTransientWakeLock("ytm:resolve_track", 25_000L) {
+                try {
+                    val quality = currentSettings.audioQuality
+                    val cached = if (!forceFreshResolve) {
+                        takePreResolvedIfValid(
+                            videoId = track.id,
+                            quality = quality,
+                            preferHls = preferHls,
+                        )
+                    } else {
+                        invalidatePreResolvedIfMatches(track.id)
+                        null
                     }
-                    return@launch
-                }
 
-                // 2. Online stream resolution honoring user's Audio Quality preference
-                val quality = currentSettings.audioQuality
-                val streamInfo = YtmRepository.resolveStream(
-                    videoId = track.id,
+                    // 1. Offline-first check (either via pre-resolve cache or direct disk lookup)
+                    val offlineEntry = cached?.offlineEntry ?: OfflineDownloadManager.getValidOfflineTrackSuspend(
+                        context = this@PlaybackService,
+                        videoId = track.id,
+                    )
+                    if (offlineEntry != null) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (activePlaybackToken != myToken) return@withContext
+                            PlaybackQueueStore.setPlayingOffline()
+                            audioEffects.updateTrackLoudness(null)
+                            val mediaItem = TrackMediaMapper.toOfflineMediaItem(track, offlineEntry)
+                            applyMediaItemToExoPlayer(
+                                trackId = track.id,
+                                mediaItem = mediaItem,
+                                startPositionMs = startPositionMs,
+                                playWhenReady = playWhenReady,
+                                isRemoteGuestSync = isRemoteGuestSync,
+                            )
+                        }
+                        return@withTransientWakeLock
+                    }
+
+                    // 2. Online stream resolution: instant hit from pre-resolved cache or resilient resolve with retries
+                    val streamInfo = cached?.streamInfo ?: resolveOnlineStreamWithRetries(
+                        videoId = track.id,
+                        initialPreferHls = preferHls,
+                        quality = quality,
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        if (activePlaybackToken != myToken) return@withContext
+                        activeUserAgent.set(streamInfo.userAgent.ifBlank { DEFAULT_USER_AGENT })
+                        PlaybackQueueStore.setResolvedStream(streamInfo)
+                        audioEffects.updateTrackLoudness(streamInfo.loudnessDb)
+                        val mediaItem = TrackMediaMapper.toMediaItem(track, streamInfo, quality)
+                        applyMediaItemToExoPlayer(
+                            trackId = track.id,
+                            mediaItem = mediaItem,
+                            startPositionMs = startPositionMs,
+                            playWhenReady = playWhenReady,
+                            isRemoteGuestSync = isRemoteGuestSync,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (activePlaybackToken != myToken) return@withTransientWakeLock
+                    Log.e(TAG, "Failed to resolve stream for ${track.id}", e)
+                    val isRateLimited = e is FfiException.RateLimited
+                    handleUnplayableTrackFailure(
+                        track = track,
+                        failedIndex = index,
+                        failedToken = myToken,
+                        reason = YtmRepository.formatError(e),
+                        allowAutoSkip = !isRemoteGuestSync && !isRateLimited,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyMediaItemToExoPlayer(
+        trackId: String,
+        mediaItem: androidx.media3.common.MediaItem,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+        isRemoteGuestSync: Boolean,
+    ) {
+        val (effectivePosMs, effectivePlay) = if (isRemoteGuestSync) {
+            SyncPlayManager.computeFreshStartPositionForGuest(trackId, startPositionMs)
+        } else {
+            startPositionMs to playWhenReady
+        }
+        val applyPlayback = {
+            exoPlayer.volume = 1.0f
+            exoPlayer.setMediaItem(mediaItem, effectivePosMs)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = effectivePlay
+            if (effectivePlay) {
+                exoPlayer.play()
+            }
+        }
+        if (isRemoteGuestSync) {
+            SyncPlayManager.runWithRemoteSyncGuard(applyPlayback)
+        } else {
+            applyPlayback()
+        }
+        forwardingPlayer.notifyQueueCommandsChanged()
+    }
+
+    /**
+     * Resolves an online audio stream with up to 2 automatic retries (3 attempts total):
+     * - Permanent [FfiException.Unplayable] fails fast so auto-skip moves immediately to Up Next.
+     * - [FfiException.RateLimited] retries once after a short wait then surfaces the exact message.
+     * - Transient network/API errors flush stale HTTP pools and retry, finally trying HLS fallback.
+     */
+    private suspend fun resolveOnlineStreamWithRetries(
+        videoId: String,
+        initialPreferHls: Boolean,
+        quality: AudioQualityPref,
+    ): FfiStreamInfo {
+        var lastError: Exception? = null
+        var preferHls = initialPreferHls
+
+        for (attempt in 0..MAX_RESOLVE_RETRIES) {
+            try {
+                return YtmRepository.resolveStream(
+                    videoId = videoId,
                     preferHls = preferHls,
                     quality = quality,
                 )
-                withContext(Dispatchers.Main.immediate) {
-                    activeUserAgent.set(streamInfo.userAgent.ifBlank { DEFAULT_USER_AGENT })
-                    PlaybackQueueStore.setResolvedStream(streamInfo)
-                    audioEffects.updateTrackLoudness(streamInfo.loudnessDb)
-                    val mediaItem = TrackMediaMapper.toMediaItem(track, streamInfo, quality)
-                    val (effectivePosMs, effectivePlay) = if (isRemoteGuestSync) {
-                        SyncPlayManager.computeFreshStartPositionForGuest(track.id, startPositionMs)
-                    } else {
-                        startPositionMs to playWhenReady
-                    }
-                    val applyPlayback = {
-                        exoPlayer.volume = 1.0f
-                        exoPlayer.setMediaItem(mediaItem, effectivePosMs)
-                        exoPlayer.prepare()
-                        exoPlayer.playWhenReady = effectivePlay
-                    }
-                    if (isRemoteGuestSync) {
-                        SyncPlayManager.runWithRemoteSyncGuard(applyPlayback)
-                    } else {
-                        applyPlayback()
-                    }
-                    forwardingPlayer.notifyQueueCommandsChanged()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FfiException.Unplayable) {
+                // Permanently unplayable (deleted/private/region-locked): do not stall retrying.
+                throw e
+            } catch (e: FfiException.RateLimited) {
+                lastError = e
+                if (attempt >= 1) throw e
+                delay(800L)
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt >= MAX_RESOLVE_RETRIES) throw e
+                Log.w(TAG, "Stream resolve attempt ${attempt + 1} failed for $videoId (${e.message}); retrying")
+                if (e is FfiException.Network) {
+                    YtmRepository.notifyNetworkChanged()
                 }
+                if (attempt == MAX_RESOLVE_RETRIES - 1) {
+                    preferHls = !preferHls
+                }
+                delay(if (attempt == 0) 450L else 850L)
+            }
+        }
+        throw lastError ?: IllegalStateException("Failed to resolve stream for $videoId")
+    }
+
+    private fun handleUnplayableTrackFailure(
+        track: FfiTrack,
+        failedIndex: Int,
+        failedToken: Long,
+        reason: String,
+        allowAutoSkip: Boolean,
+    ) {
+        val state = PlaybackQueueStore.state.value
+        val nextIndex = failedIndex + 1
+        val canAutoSkip = allowAutoSkip &&
+            nextIndex in state.tracks.indices &&
+            consecutiveAutoSkipCount < MAX_CONSECUTIVE_AUTO_SKIPS
+
+        if (canAutoSkip) {
+            consecutiveAutoSkipCount++
+            val message = formatSkippedTrackMessage(track.title, reason)
+            PlaybackRuntimeState.emitPlaybackNotice(message)
+            PlaybackQueueStore.markResolving(false)
+            Log.w(TAG, "Auto-skipping unplayable track ${track.id} ($consecutiveAutoSkipCount/$MAX_CONSECUTIVE_AUTO_SKIPS): $reason")
+            serviceScope.launch {
+                delay(250L)
+                if (activePlaybackToken != failedToken) return@launch
+                if (SyncPlayManager.isGuestActive) return@launch
+                val latest = PlaybackQueueStore.state.value
+                if (nextIndex in latest.tracks.indices) {
+                    playQueueIndex(
+                        index = nextIndex,
+                        isAutoAdvance = true,
+                    )
+                }
+            }
+        } else {
+            // Stop stale playback cleanly so UI and ExoPlayer never stay desynchronized on old audio.
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            PlaybackQueueStore.setError(reason)
+            forwardingPlayer.notifyQueueCommandsChanged()
+        }
+    }
+
+    private fun formatSkippedTrackMessage(title: String, reason: String): String {
+        val strings = runCatching {
+            LocalizationManager.loadInitialSync(this, currentSettings.appLanguage)
+        }.getOrNull()
+        val shortReason = reason.trim().take(80)
+        return if (strings != null) {
+            if (shortReason.isNotEmpty()) {
+                strings.get("mobile-playback-skipped-track-reason", "title" to title, "reason" to shortReason)
+            } else {
+                strings.get("mobile-playback-skipped-track", "title" to title)
+            }
+        } else {
+            "Couldn't play \"$title\", skipping to next track"
+        }
+    }
+
+    private fun startPreResolveMonitor() {
+        if (preResolveMonitorJob?.isActive == true) return
+        preResolveMonitorJob = serviceScope.launch {
+            while (isActive) {
+                delay(PRE_RESOLVE_POLL_INTERVAL_MS)
+                if (SyncPlayManager.isGuestActive) continue
+                if (exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.playWhenReady) continue
+                maybePreResolveNextTrack()
+            }
+        }
+    }
+
+    private fun maybePreResolveNextTrack() {
+        val state = PlaybackQueueStore.state.value
+        val currentIdx = state.currentIndex
+        if (currentIdx < 0) return
+
+        // Continuously keep Radio Auto-Mix topped up when <= 2 songs remain.
+        maybeExtendQueueWithRadio(currentIdx)
+
+        val nextTrack = state.tracks.getOrNull(currentIdx + 1) ?: return
+        val quality = currentSettings.audioQuality
+        val existing = preResolvedNext
+        if (existing != null && existing.isValidFor(nextTrack.id, quality, false, currentNetworkHandle)) {
+            return
+        }
+        if (preResolveInFlightVideoId == nextTrack.id && preResolveJob?.isActive == true) {
+            return
+        }
+
+        val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+            ?: state.currentStream?.durationMs?.toLong()?.takeIf { it > 0L }
+            ?: state.currentTrack?.durationSecs?.toLong()?.times(1_000L)
+            ?: 0L
+        val positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val remainingMs = if (durationMs > 0L) (durationMs - positionMs).coerceAtLeast(0L) else Long.MAX_VALUE
+
+        val shouldPreResolve = remainingMs <= PRE_RESOLVE_REMAINING_MS || positionMs >= PRE_RESOLVE_STABLE_PLAY_MS
+        if (!shouldPreResolve) return
+
+        preResolveInFlightVideoId = nextTrack.id
+        val capturedNetworkHandle = currentNetworkHandle
+        preResolveJob?.cancel()
+        preResolveJob = serviceScope.launch(Dispatchers.IO) {
+            try {
+                // Check Offline Download locally first before hitting Rust / internet.
+                val offlineEntry = OfflineDownloadManager.getValidOfflineTrackSuspend(
+                    context = this@PlaybackService,
+                    videoId = nextTrack.id,
+                )
+                if (offlineEntry != null) {
+                    preResolvedNext = PreResolvedTrack(
+                        videoId = nextTrack.id,
+                        quality = quality,
+                        preferHls = false,
+                        offlineEntry = offlineEntry,
+                        streamInfo = null,
+                        cachedAtElapsedMs = SystemClock.elapsedRealtime(),
+                        networkHandle = capturedNetworkHandle,
+                    )
+                    return@launch
+                }
+
+                val streamInfo = YtmRepository.resolveStream(
+                    videoId = nextTrack.id,
+                    preferHls = false,
+                    quality = quality,
+                )
+                preResolvedNext = PreResolvedTrack(
+                    videoId = nextTrack.id,
+                    quality = quality,
+                    preferHls = false,
+                    offlineEntry = null,
+                    streamInfo = streamInfo,
+                    cachedAtElapsedMs = SystemClock.elapsedRealtime(),
+                    networkHandle = capturedNetworkHandle,
+                )
+                Log.d(TAG, "Pre-resolved Up Next stream for ${nextTrack.id}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to resolve stream for ${track.id}", e)
-                PlaybackQueueStore.setError(YtmRepository.formatError(e))
+                Log.d(TAG, "Optional pre-resolve skipped for ${nextTrack.id}: ${e.message}")
+            } finally {
+                if (preResolveInFlightVideoId == nextTrack.id) {
+                    preResolveInFlightVideoId = null
+                }
             }
+        }
+    }
+
+    private fun takePreResolvedIfValid(
+        videoId: String,
+        quality: AudioQualityPref,
+        preferHls: Boolean,
+    ): PreResolvedTrack? {
+        val candidate = preResolvedNext ?: return null
+        if (!candidate.isValidFor(videoId, quality, preferHls, currentNetworkHandle)) {
+            if (candidate.videoId == videoId) {
+                preResolvedNext = null
+            }
+            return null
+        }
+        preResolvedNext = null
+        return candidate
+    }
+
+    private fun invalidatePreResolvedIfMatches(videoId: String) {
+        if (preResolvedNext?.videoId == videoId) {
+            preResolvedNext = null
         }
     }
 
     private fun maybeExtendQueueWithRadio(currentIndex: Int) {
         val state = PlaybackQueueStore.state.value
-        if (!state.autoMixEnabled || state.tracks.size <= 1) return
-        if (state.tracks.lastIndex - currentIndex > 2) return
+        if (!state.autoMixEnabled || state.tracks.isEmpty() || SyncPlayManager.isGuestActive) return
+        if (state.isLoadingRadio) return
+        if (state.tracks.lastIndex - currentIndex > RADIO_REFILL_THRESHOLD) return
         val lastTrack = state.tracks.lastOrNull() ?: return
         val seedKey = state.queueGeneration to lastTrack.id
-        if (autoMixSeededKey == seedKey) return
+        if (autoMixSeededKey == seedKey || radioFetchInFlightKey == seedKey) return
 
-        autoMixSeededKey = seedKey
+        radioFetchInFlightKey = seedKey
         radioTailJob?.cancel()
         val targetGeneration = state.queueGeneration
         radioTailJob = serviceScope.launch {
             try {
-                PlaybackQueueStore.setLoadingRadio(targetGeneration, true)
-                val nextTracks = YtmRepository.fetchRadioQueue(lastTrack.id)
-                PlaybackQueueStore.appendTracks(targetGeneration, nextTracks)
+                val added = fetchAndAppendRadioBatch(targetGeneration, lastTrack.id, maxAttempts = 2)
+                if (added > 0) {
+                    autoMixSeededKey = seedKey
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Optional radio continuation failed for ${lastTrack.id}", e)
-                PlaybackQueueStore.setLoadingRadio(targetGeneration, false)
+            } finally {
+                if (radioFetchInFlightKey == seedKey) {
+                    radioFetchInFlightKey = null
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchAndAppendRadioBatch(
+        targetGeneration: Long,
+        seedVideoId: String,
+        maxAttempts: Int,
+    ): Int {
+        PlaybackQueueStore.setLoadingRadio(targetGeneration, true)
+        var addedCount = 0
+        try {
+            val beforeCount = PlaybackQueueStore.state.value.tracks.size
+            for (attempt in 0 until maxAttempts) {
+                try {
+                    val nextTracks = YtmRepository.fetchRadioQueue(seedVideoId)
+                    PlaybackQueueStore.appendTracks(targetGeneration, nextTracks)
+                    val afterState = PlaybackQueueStore.state.value
+                    if (afterState.queueGeneration == targetGeneration) {
+                        addedCount = (afterState.tracks.size - beforeCount).coerceAtLeast(0)
+                    }
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Radio continuation attempt ${attempt + 1} failed for $seedVideoId", e)
+                    if (attempt + 1 < maxAttempts) {
+                        delay(600L)
+                    }
+                }
+            }
+        } finally {
+            PlaybackQueueStore.setLoadingRadio(targetGeneration, false)
+        }
+        return addedCount
+    }
+
+    private suspend inline fun <T> withTransientWakeLock(
+        tag: String,
+        timeoutMs: Long,
+        crossinline block: suspend () -> T,
+    ): T {
+        val wakeLock = runCatching {
+            powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag).apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs)
+            }
+        }.getOrNull()
+        return try {
+            block()
+        } finally {
+            runCatching {
+                if (wakeLock?.isHeld == true) {
+                    wakeLock.release()
+                }
             }
         }
     }
@@ -817,6 +1360,15 @@ class PlaybackService : MediaSessionService() {
         private const val SLEEP_FADE_OUT_MS = 3_000L
         private const val INITIAL_DEVICE_CALLBACK_IGNORE_MS = 1_500L
         private const val BLUETOOTH_RESUME_DELAY_MS = 650L
+        private const val PRE_RESOLVE_POLL_INTERVAL_MS = 2_000L
+        private const val PRE_RESOLVE_REMAINING_MS = 20_000L
+        private const val PRE_RESOLVE_STABLE_PLAY_MS = 8_000L
+        private const val PRE_RESOLVE_TTL_MS = 4 * 60_000L
+        private const val STREAM_EXPIRY_SAFETY_MARGIN_SECS = 120L
+        private const val RADIO_REFILL_THRESHOLD = 2
+        private const val MAX_RESOLVE_RETRIES = 2
+        private const val MAX_PLAYER_ERROR_RETRIES = 2
+        private const val MAX_CONSECUTIVE_AUTO_SKIPS = 5
         private const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     }
