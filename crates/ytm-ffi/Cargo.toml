@@ -21,6 +21,6 @@ cli = ["uniffi/cli"]
 
 [dependencies]
 anyhow = "1.0.104"
-tokio = { version = "1.53.2", features = ["rt-multi-thread"] }
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "sync"] }
 uniffi = "0.33"
 ytm-core = { path = "../ytm-core" }

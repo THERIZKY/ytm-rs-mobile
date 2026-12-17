@@ -64,8 +64,10 @@ import coil.compose.AsyncImage
 import com.ytm.mobile.ffi.FfiAlbumItem
 import com.ytm.mobile.ffi.FfiArtistItem
 import com.ytm.mobile.ffi.FfiTrack
+import com.ytm.mobile.playback.SyncPlayUiState
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
+import kotlinx.coroutines.flow.StateFlow
 
 private data class HomeMoodChip(
     val queryKey: String,
@@ -103,7 +105,9 @@ fun HomeScreen(
     onArtistClick: (FfiArtistItem) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenSyncPlay: () -> Unit,
     onOpenSettings: () -> Unit,
+    syncPlayStateFlow: StateFlow<SyncPlayUiState>,
     downloadedIds: Set<String> = emptySet(),
     downloadProgressById: Map<String, Float> = emptyMap(),
     modifier: Modifier = Modifier,
@@ -208,6 +212,10 @@ fun HomeScreen(
                     ) {
                         YtmMusicLogo()
                         Spacer(modifier = Modifier.weight(1f))
+                        SyncPlayTopBarIcon(
+                            syncStateFlow = syncPlayStateFlow,
+                            onClick = onOpenSyncPlay,
+                        )
                         IconButton(onClick = onRefresh) {
                             Icon(
                                 imageVector = Icons.Outlined.Notifications,

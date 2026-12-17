@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BluetoothAudio
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Storage
@@ -46,6 +49,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -68,6 +73,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +119,8 @@ fun SettingsScreen(
     onToggleBluetoothAutoResume: (Boolean) -> Unit,
     onSyncEqualizer: () -> Unit,
     onUpdateEqualizer: (enabled: Boolean, bandLevelsMb: List<Int>, bassBoostStrength: Int) -> Unit,
+    onUpdateCustomSyncServerUrl: (String) -> Result<String>,
+    onShowToast: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -120,6 +130,7 @@ fun SettingsScreen(
 
     var showLanguagePicker by remember { mutableStateOf(false) }
     var showInternalEqSheet by remember { mutableStateOf(false) }
+    var showSyncServerDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showDeleteDownloadsDialog by remember { mutableStateOf(false) }
 
@@ -370,6 +381,56 @@ fun SettingsScreen(
                 }
             }
 
+            // Section 2.5: Listen Together / Sync Play (Privacy-transparent relay server control)
+            item(key = "sync_section_title", contentType = "section_header") {
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsSectionHeader(text = tr("nav-listen-together"))
+            }
+
+            item(key = "sync_card", contentType = "settings_card") {
+                SettingsCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showSyncServerDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Groups,
+                            contentDescription = null,
+                            tint = YtmColors.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("mobile-sync-server-title"),
+                                color = YtmColors.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = appSettings.customSyncServerUrl.ifBlank {
+                                    tr("mobile-sync-server-default")
+                                },
+                                color = YtmColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = YtmColors.TextSecondary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+
             // Section 3: Storage & Cache Manager
             item(key = "storage_section_title", contentType = "section_header") {
                 Spacer(modifier = Modifier.height(10.dp))
@@ -580,6 +641,141 @@ fun SettingsScreen(
             onApply = onUpdateEqualizer,
         )
     }
+
+    if (showSyncServerDialog) {
+        CustomSyncServerDialog(
+            currentUrl = appSettings.customSyncServerUrl,
+            onDismiss = { showSyncServerDialog = false },
+            onSave = { rawUrl ->
+                val result = onUpdateCustomSyncServerUrl(rawUrl)
+                if (result.isSuccess) {
+                    showSyncServerDialog = false
+                    onShowToast(strings.get("mobile-sync-server-saved"))
+                }
+                result.isSuccess
+            },
+        )
+    }
+}
+
+@Composable
+private fun CustomSyncServerDialog(
+    currentUrl: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Boolean,
+) {
+    var input by remember(currentUrl) { mutableStateOf(currentUrl) }
+    var isError by remember { mutableStateOf(false) }
+
+    val submit: () -> Unit = {
+        val ok = onSave(input)
+        isError = !ok
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1F1F1F),
+        titleContentColor = YtmColors.White,
+        textContentColor = YtmColors.TextSecondary,
+        title = {
+            Text(
+                text = tr("mobile-sync-server-title"),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = YtmColors.White,
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = tr("mobile-sync-server-desc"),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = YtmColors.TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { next ->
+                        input = next
+                        if (isError) isError = false
+                    },
+                    singleLine = true,
+                    isError = isError,
+                    placeholder = {
+                        Text(
+                            text = tr("mobile-sync-server-hint"),
+                            color = YtmColors.TextMuted,
+                            fontSize = 13.sp,
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = YtmColors.White,
+                        unfocusedTextColor = YtmColors.White,
+                        focusedBorderColor = YtmColors.White,
+                        unfocusedBorderColor = Color(0x44FFFFFF),
+                        errorBorderColor = Color(0xFFFF6B6B),
+                        cursorColor = YtmColors.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (isError) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = tr("mobile-sync-server-invalid"),
+                        color = Color(0xFFFF8A8A),
+                        fontSize = 12.sp,
+                    )
+                }
+                if (input.isNotBlank() || currentUrl.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = {
+                            input = ""
+                            isError = false
+                            onSave("")
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = tr("mobile-sync-server-reset"),
+                            color = YtmColors.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Surface(
+                onClick = submit,
+                shape = RoundedCornerShape(50),
+                color = YtmColors.White,
+            ) {
+                Text(
+                    text = tr("settings-save"),
+                    color = YtmColors.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = tr("ui-cancel"),
+                    color = YtmColors.TextSecondary,
+                )
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

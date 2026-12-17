@@ -36,6 +36,10 @@ import com.ytm.mobile.playback.PlaybackSnapshot
 import com.ytm.mobile.playback.PlayerConnection
 import com.ytm.mobile.playback.QueueState
 import com.ytm.mobile.playback.SleepTimerState
+import com.ytm.mobile.playback.SyncFeedbackMessage
+import com.ytm.mobile.playback.SyncPlayManager
+import com.ytm.mobile.playback.SyncPlayMetrics
+import com.ytm.mobile.playback.SyncPlayUiState
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.DynamicPaletteExtractor
 import kotlinx.coroutines.CancellationException
@@ -341,6 +345,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Periodic Sleep Timer countdown isolated from [uiState] so ticks only recompose timer badges. */
     val sleepTimerState: StateFlow<SleepTimerState> = PlaybackRuntimeState.sleepTimer
+
+    /**
+     * Sync Play session & live telemetry isolated from [uiState] so Home, Search, and Library
+     * never recompose on periodic RTT pings or drift adjustments (preserving 60–120 FPS).
+     */
+    val syncPlayState: StateFlow<SyncPlayUiState> = SyncPlayManager.state
+    val syncPlayMetrics: StateFlow<SyncPlayMetrics> = SyncPlayManager.metrics
+    val syncPlayToastFeedback: StateFlow<SyncFeedbackMessage?> = SyncPlayManager.toastFeedback
 
     private val extrasGroup = combine(
         downloadsCombined,
@@ -1032,6 +1044,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playSingleTrackWithRadio(track: FfiTrack, openPlayer: Boolean = false) {
         persistActiveSearchQuery()
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestPlayTrack(track)
+            if (openPlayer && PlaybackQueueStore.state.value.currentTrack != null) {
+                setPlayerExpanded(true)
+            }
+            return
+        }
         radioFetchJob?.cancel()
         val generation = playerConnection.playQueue(
             tracks = listOf(track),
@@ -1064,8 +1083,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         autoMixEnabled: Boolean = true,
     ) {
         if (tracks.isEmpty()) return
-        radioFetchJob?.cancel()
         val clamped = startIndex.coerceIn(0, tracks.lastIndex)
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestPlayTrack(tracks[clamped])
+            if (openPlayer && PlaybackQueueStore.state.value.currentTrack != null) {
+                setPlayerExpanded(true)
+            }
+            return
+        }
+        radioFetchJob?.cancel()
         playerConnection.playQueue(
             tracks = tracks,
             startIndex = clamped,
@@ -1175,6 +1201,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun playNext(track: FfiTrack) {
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestPlayNext(track)
+            return
+        }
         if (PlaybackQueueStore.state.value.currentTrack == null) {
             playSingleTrackWithRadio(track, openPlayer = false)
             return
@@ -1184,6 +1214,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addToQueue(track: FfiTrack) {
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestAddToQueue(track)
+            return
+        }
         if (PlaybackQueueStore.state.value.currentTrack == null) {
             playSingleTrackWithRadio(track, openPlayer = false)
             return
@@ -1291,6 +1325,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun shuffleQueue() {
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.notifyGuestShuffleBlocked()
+            return
+        }
         PlaybackQueueStore.shuffleUpcoming()
     }
 
@@ -1304,6 +1342,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun seekTo(positionMs: Long) {
         playerConnection.seekTo(positionMs)
+    }
+
+    fun seekByDelta(deltaMs: Long) {
+        playerConnection.seekByDelta(deltaMs)
     }
 
     fun skipToNext() {
@@ -1442,6 +1484,82 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             localStorage.setAppLanguage(languageCode)
         }
+    }
+
+    fun setSyncDisplayName(displayName: String) {
+        viewModelScope.launch {
+            localStorage.setSyncDisplayName(displayName)
+        }
+    }
+
+    fun setCustomSyncServerUrl(rawUrl: String): Result<String> {
+        val validated = SyncPlayManager.validateCustomServerUrl(rawUrl)
+        validated.onSuccess { normalized ->
+            viewModelScope.launch {
+                localStorage.setCustomSyncServerUrl(normalized)
+            }
+        }
+        return validated
+    }
+
+    fun createSyncRoom(
+        displayName: String,
+        allowGuestControl: Boolean,
+        allowGuestQueue: Boolean,
+    ) {
+        val trimmedName = displayName.trim()
+        viewModelScope.launch {
+            localStorage.setSyncDisplayName(trimmedName)
+        }
+        val customServer = uiState.value.settings.settings.customSyncServerUrl.trim().takeIf { it.isNotEmpty() }
+        SyncPlayManager.createRoom(
+            context = getApplication(),
+            displayName = trimmedName,
+            allowGuestControl = allowGuestControl,
+            allowGuestQueue = allowGuestQueue,
+            customServerUrl = customServer,
+        )
+    }
+
+    fun joinSyncRoom(codeOrLink: String, displayName: String) {
+        val trimmedName = displayName.trim()
+        viewModelScope.launch {
+            localStorage.setSyncDisplayName(trimmedName)
+        }
+        val customServer = uiState.value.settings.settings.customSyncServerUrl.trim().takeIf { it.isNotEmpty() }
+        SyncPlayManager.joinRoom(
+            context = getApplication(),
+            rawCodeOrLink = codeOrLink,
+            displayName = trimmedName,
+            customServerUrl = customServer,
+        )
+    }
+
+    fun leaveSyncRoom(endRoom: Boolean) {
+        SyncPlayManager.leaveRoom(endRoom = endRoom)
+    }
+
+    fun updateSyncPermissions(allowGuestControl: Boolean, allowGuestQueue: Boolean) {
+        SyncPlayManager.updateHostPermissions(
+            allowGuestControl = allowGuestControl,
+            allowGuestQueue = allowGuestQueue,
+        )
+    }
+
+    fun forceSyncResync() {
+        SyncPlayManager.forceResync()
+    }
+
+    fun dismissSyncToastFeedback() {
+        SyncPlayManager.dismissToastFeedback()
+    }
+
+    fun clearSyncErrorFeedback() {
+        SyncPlayManager.clearErrorFeedback()
+    }
+
+    fun showToast(message: String) {
+        toastState.value = message
     }
 
     fun syncEqualizer() {

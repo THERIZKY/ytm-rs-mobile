@@ -99,6 +99,15 @@ fn fallback_text(id: &'static str) -> &'static str {
         "settings-proxy-timed-out" => "the proxy didn't answer in time.",
         "settings-proxy-sign-in-refused" => "the proxy didn't accept the username or password.",
         "settings-proxy-not-found" => "couldn't find that proxy's address.",
+        "jam-connection-lost" => "Lost the connection to the jam",
+        "jam-not-found" => "No jam with that code. Check it and try again",
+        "jam-code-taken" => "That jam code is taken, try again",
+        "jam-full" => "That jam is full",
+        "jam-host-only-playback" => "Only the host can control playback",
+        "jam-adding-off" => "The host turned off adding songs",
+        "jam-host-only" => "Only the host can do that",
+        "jam-slow-down" => "Slow down a little",
+        "jam-host-ended" => "The host ended the jam",
         _ => id,
     }
 }

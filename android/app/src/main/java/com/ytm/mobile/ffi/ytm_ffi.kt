@@ -708,6 +708,28 @@ internal open class UniffiForeignFutureResultVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceSyncPlayListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "onEvent")
+internal open class UniffiVTableCallbackInterfaceSyncPlayListener(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `onEvent`: UniffiCallbackInterfaceSyncPlayListenerMethod0? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `onEvent`: UniffiCallbackInterfaceSyncPlayListenerMethod0? = null,
+    ): UniffiVTableCallbackInterfaceSyncPlayListener(`uniffiFree`,`uniffiClone`,`onEvent`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceSyncPlayListener) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `onEvent` = other.`onEvent`
+    }
+
+}
 
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
@@ -733,6 +755,8 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_ytm_ffi_checksum_func_default_sync_server_url(
+    ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_artist_details(
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_get_lyrics(
@@ -755,9 +779,37 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_init_client(
     ): Int
+    external fun uniffi_ytm_ffi_checksum_func_normalize_sync_room_code(
+    ): Int
     external fun uniffi_ytm_ffi_checksum_func_search_all(
     ): Int
     external fun uniffi_ytm_ffi_checksum_func_search_tracks(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_func_validate_sync_server_url(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_clock_offset_ms(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_leave(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_reconnect_now(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_request_resync_ping(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_room_code(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_rtt_ms(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_send_guest_command(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_send_state(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_send_tick(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_server_url(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_set_permissions(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaysession_share_url(
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_get_artist_details(
     ): Int
@@ -783,7 +835,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_ytm_ffi_checksum_method_ytmclient_search_tracks(
     ): Int
+    external fun uniffi_ytm_ffi_checksum_constructor_syncplaysession_create_room(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_constructor_syncplaysession_join_room(
+    ): Int
     external fun uniffi_ytm_ffi_checksum_constructor_ytmclient_new(
+    ): Int
+    external fun uniffi_ytm_ffi_checksum_method_syncplaylistener_on_event(
     ): Int
     external fun ffi_ytm_ffi_uniffi_contract_version(
     ): Int
@@ -802,10 +860,43 @@ internal object UniffiLib {
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "ytm_ffi"))
         uniffiEnsureInitialized()
+        uniffiCallbackInterfaceSyncPlayListener.register(this)
         
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_ytm_ffi_fn_clone_syncplaysession(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_ytm_ffi_fn_free_syncplaysession(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ytm_ffi_fn_constructor_syncplaysession_create_room(`displayName`: RustBuffer.ByValue,`allowGuestControl`: Byte,`allowGuestQueue`: Byte,`customServerUrl`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_ytm_ffi_fn_constructor_syncplaysession_join_room(`roomCode`: RustBuffer.ByValue,`displayName`: RustBuffer.ByValue,`customServerUrl`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_clock_offset_ms(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_leave(`ptr`: Long,`endRoom`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_reconnect_now(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_request_resync_ping(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_room_code(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_rtt_ms(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_send_guest_command(`ptr`: Long,`command`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_send_state(`ptr`: Long,`queue`: RustBuffer.ByValue,`index`: Int,`vid`: RustBuffer.ByValue,`posMs`: Long,`playing`: Byte,uniffi_out_err: Pointer, 
+    ): Int
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_send_tick(`ptr`: Long,`vid`: RustBuffer.ByValue,`posMs`: Long,`playing`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_server_url(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_set_permissions(`ptr`: Long,`allowGuestControl`: Byte,`allowGuestQueue`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_ytm_ffi_fn_method_syncplaysession_share_url(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_clone_ytmclient(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_ytm_ffi_fn_free_ytmclient(`handle`: Long,uniffi_out_err: Pointer, 
@@ -836,6 +927,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_method_ytmclient_search_tracks(`ptr`: Long,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_init_callback_vtable_syncplaylistener(`vtable`: UniffiVTableCallbackInterfaceSyncPlayListener,
+    ): Unit
+    external fun uniffi_ytm_ffi_fn_func_default_sync_server_url(uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_artist_details(`browseId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_get_lyrics(`videoId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`artist`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -858,9 +953,13 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_init_client(`config`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_ytm_ffi_fn_func_normalize_sync_room_code(`input`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_search_all(`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_ytm_ffi_fn_func_search_tracks(`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_ytm_ffi_fn_func_validate_sync_server_url(`input`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_ytm_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -981,6 +1080,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_ytm_ffi_checksum_func_default_sync_server_url() and 0xFFFF) != 38480) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ytm_ffi_checksum_func_get_artist_details() and 0xFFFF) != 7838) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1014,10 +1116,52 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ytm_ffi_checksum_func_init_client() and 0xFFFF) != 30673) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ytm_ffi_checksum_func_normalize_sync_room_code() and 0xFFFF) != 51098) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ytm_ffi_checksum_func_search_all() and 0xFFFF) != 57219) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_func_search_tracks() and 0xFFFF) != 55865) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_func_validate_sync_server_url() and 0xFFFF) != 22823) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_clock_offset_ms() and 0xFFFF) != 27731) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_leave() and 0xFFFF) != 35661) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_reconnect_now() and 0xFFFF) != 15662) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_request_resync_ping() and 0xFFFF) != 23928) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_room_code() and 0xFFFF) != 49954) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_rtt_ms() and 0xFFFF) != 44248) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_send_guest_command() and 0xFFFF) != 30387) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_send_state() and 0xFFFF) != 58236) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_send_tick() and 0xFFFF) != 10257) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_server_url() and 0xFFFF) != 41415) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_set_permissions() and 0xFFFF) != 50368) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaysession_share_url() and 0xFFFF) != 28134) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_get_artist_details() and 0xFFFF) != 38981) {
@@ -1056,7 +1200,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_ytm_ffi_checksum_method_ytmclient_search_tracks() and 0xFFFF) != 41578) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_ytm_ffi_checksum_constructor_syncplaysession_create_room() and 0xFFFF) != 53057) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_constructor_syncplaysession_join_room() and 0xFFFF) != 42564) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_ytm_ffi_checksum_constructor_ytmclient_new() and 0xFFFF) != 10997) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_ytm_ffi_checksum_method_syncplaylistener_on_event() and 0xFFFF) != 2272) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1150,7 +1303,38 @@ object UniffiWithHandle
  *
  * @suppress
  * */
-object NoHandle
+object NoHandle// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+internal const val IDX_CALLBACK_FREE = 0
+// Callback return codes
+internal const val UNIFFI_CALLBACK_SUCCESS = 0
+internal const val UNIFFI_CALLBACK_ERROR = 1
+internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
+
+/**
+ * @suppress
+ */
+public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
+    internal val handleMap = UniffiHandleMap<CallbackInterface>()
+
+    internal fun drop(handle: Long) {
+        handleMap.remove(handle)
+    }
+
+    override fun lift(value: Long): CallbackInterface {
+        return handleMap.get(value)
+    }
+
+    override fun read(buf: ByteBuffer) = lift(buf.getLong())
+
+    override fun lower(value: CallbackInterface) = handleMap.insert(value)
+
+    override fun allocationSize(value: CallbackInterface) = 8UL
+
+    override fun write(value: CallbackInterface, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
 /**
  * The cleaner interface for Object finalization code to run.
  * This is the entry point to any implementation that we're using.
@@ -1315,6 +1499,29 @@ public object FfiConverterULong: FfiConverter<ULong, Long> {
 /**
  * @suppress
  */
+public object FfiConverterLong: FfiConverter<Long, Long> {
+    override fun lift(value: Long): Long {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Long {
+        return buf.getLong()
+    }
+
+    override fun lower(value: Long): Long {
+        return value
+    }
+
+    override fun allocationSize(value: Long) = 8UL
+
+    override fun write(value: Long, buf: ByteBuffer) {
+        buf.putLong(value)
+    }
+}
+
+/**
+ * @suppress
+ */
 public object FfiConverterFloat: FfiConverter<Float, Float> {
     override fun lift(value: Float): Float {
         return value
@@ -1412,6 +1619,530 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
         val byteBuf = toUtf8(value)
         buf.putInt(byteBuf.limit())
         buf.put(byteBuf)
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * Active Listen Together (Sync Play) WebSocket session backed by `ytm-core::jam`.
+ */
+public interface SyncPlaySessionInterface {
+    
+    fun `clockOffsetMs`(): kotlin.Long
+    
+    /**
+     * Gracefully leave the room (`end_room = true` ends the session for all members when host).
+     */
+    fun `leave`(`endRoom`: kotlin.Boolean)
+    
+    /**
+     * Reconnect immediately (e.g. after switching between Wi-Fi and cellular).
+     */
+    fun `reconnectNow`()
+    
+    /**
+     * Trigger an immediate clock-sync ping burst to refresh RTT & clock offset.
+     */
+    fun `requestResyncPing`()
+    
+    fun `roomCode`(): kotlin.String
+    
+    fun `rttMs`(): kotlin.Long?
+    
+    /**
+     * Guest: forward a playback or queue command to the host.
+     */
+    fun `sendGuestCommand`(`command`: FfiSyncCommand)
+    
+    /**
+     * Host: broadcast full queue window and playback state. Returns the starting index
+     * offset in the host's queue (`sent_from`) used to map incoming guest `Jump` requests.
+     */
+    fun `sendState`(`queue`: List<FfiTrack>, `index`: kotlin.UInt, `vid`: kotlin.String, `posMs`: kotlin.ULong, `playing`: kotlin.Boolean): kotlin.UInt
+    
+    /**
+     * Host: broadcast lightweight play/pause/seek/heartbeat tick.
+     */
+    fun `sendTick`(`vid`: kotlin.String, `posMs`: kotlin.ULong, `playing`: kotlin.Boolean)
+    
+    fun `serverUrl`(): kotlin.String
+    
+    /**
+     * Host: toggle whether guests can control playback and/or add songs.
+     */
+    fun `setPermissions`(`allowGuestControl`: kotlin.Boolean, `allowGuestQueue`: kotlin.Boolean)
+    
+    fun `shareUrl`(): kotlin.String
+    
+    companion object
+}
+
+/**
+ * Active Listen Together (Sync Play) WebSocket session backed by `ytm-core::jam`.
+ */
+open class SyncPlaySession: Disposable, AutoCloseable, SyncPlaySessionInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_ytm_ffi_fn_free_syncplaysession(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_ytm_ffi_fn_clone_syncplaysession(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
+        }
+    }
+
+    override fun `clockOffsetMs`(): kotlin.Long {
+            return FfiConverterLong.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_clock_offset_ms(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Gracefully leave the room (`end_room = true` ends the session for all members when host).
+     */override fun `leave`(`endRoom`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_leave(
+        it,
+        
+        FfiConverterBoolean.lower(`endRoom`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Reconnect immediately (e.g. after switching between Wi-Fi and cellular).
+     */
+    @Throws(FfiException::class)override fun `reconnectNow`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_reconnect_now(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Trigger an immediate clock-sync ping burst to refresh RTT & clock offset.
+     */
+    @Throws(FfiException::class)override fun `requestResyncPing`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_request_resync_ping(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    override fun `roomCode`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_room_code(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `rttMs`(): kotlin.Long? {
+            return FfiConverterOptionalLong.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_rtt_ms(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Guest: forward a playback or queue command to the host.
+     */
+    @Throws(FfiException::class)override fun `sendGuestCommand`(`command`: FfiSyncCommand)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_send_guest_command(
+        it,
+        
+        FfiConverterTypeFfiSyncCommand.lower(`command`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Host: broadcast full queue window and playback state. Returns the starting index
+     * offset in the host's queue (`sent_from`) used to map incoming guest `Jump` requests.
+     */
+    @Throws(FfiException::class)override fun `sendState`(`queue`: List<FfiTrack>, `index`: kotlin.UInt, `vid`: kotlin.String, `posMs`: kotlin.ULong, `playing`: kotlin.Boolean): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_send_state(
+        it,
+        
+        FfiConverterSequenceTypeFfiTrack.lower(`queue`),
+        FfiConverterUInt.lower(`index`),
+        FfiConverterString.lower(`vid`),
+        FfiConverterULong.lower(`posMs`),
+        FfiConverterBoolean.lower(`playing`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Host: broadcast lightweight play/pause/seek/heartbeat tick.
+     */
+    @Throws(FfiException::class)override fun `sendTick`(`vid`: kotlin.String, `posMs`: kotlin.ULong, `playing`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_send_tick(
+        it,
+        
+        FfiConverterString.lower(`vid`),
+        FfiConverterULong.lower(`posMs`),
+        FfiConverterBoolean.lower(`playing`),_status)
+}
+    }
+    
+    
+
+    override fun `serverUrl`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_server_url(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Host: toggle whether guests can control playback and/or add songs.
+     */
+    @Throws(FfiException::class)override fun `setPermissions`(`allowGuestControl`: kotlin.Boolean, `allowGuestQueue`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_set_permissions(
+        it,
+        
+        FfiConverterBoolean.lower(`allowGuestControl`),
+        FfiConverterBoolean.lower(`allowGuestQueue`),_status)
+}
+    }
+    
+    
+
+    override fun `shareUrl`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_method_syncplaysession_share_url(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    companion object {
+        
+    /**
+     * Host a new Listen Together room with a random 6-character code.
+     */
+    @Throws(FfiException::class) fun `createRoom`(`displayName`: kotlin.String, `allowGuestControl`: kotlin.Boolean, `allowGuestQueue`: kotlin.Boolean, `customServerUrl`: kotlin.String?, `listener`: SyncPlayListener): SyncPlaySession {
+            return FfiConverterTypeSyncPlaySession.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_constructor_syncplaysession_create_room(
+    
+        
+        FfiConverterString.lower(`displayName`),
+        FfiConverterBoolean.lower(`allowGuestControl`),
+        FfiConverterBoolean.lower(`allowGuestQueue`),
+        FfiConverterOptionalString.lower(`customServerUrl`),
+        FfiConverterTypeSyncPlayListener.lower(`listener`),_status)
+}
+    )
+    }
+    
+
+        
+    /**
+     * Join an existing Listen Together room using a 6-character code or share link.
+     */
+    @Throws(FfiException::class) fun `joinRoom`(`roomCode`: kotlin.String, `displayName`: kotlin.String, `customServerUrl`: kotlin.String?, `listener`: SyncPlayListener): SyncPlaySession {
+            return FfiConverterTypeSyncPlaySession.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_constructor_syncplaysession_join_room(
+    
+        
+        FfiConverterString.lower(`roomCode`),
+        FfiConverterString.lower(`displayName`),
+        FfiConverterOptionalString.lower(`customServerUrl`),
+        FfiConverterTypeSyncPlayListener.lower(`listener`),_status)
+}
+    )
+    }
+    
+
+        
+    }
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSyncPlaySession: FfiConverter<SyncPlaySession, Long> {
+    override fun lower(value: SyncPlaySession): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): SyncPlaySession {
+        return SyncPlaySession(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): SyncPlaySession {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: SyncPlaySession) = 8UL
+
+    override fun write(value: SyncPlaySession, buf: ByteBuffer) {
+        buf.putLong(lower(value))
     }
 }
 
@@ -2699,6 +3430,165 @@ public object FfiConverterTypeFfiStreamInfo: FfiConverterRustBuffer<FfiStreamInf
 
 
 /**
+ * Participant inside an active Listen Together room.
+ */
+data class FfiSyncMember (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncMember: FfiConverterRustBuffer<FfiSyncMember> {
+    override fun read(buf: ByteBuffer): FfiSyncMember {
+        return FfiSyncMember(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSyncMember) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`)
+    )
+
+    override fun write(value: FfiSyncMember, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+    }
+}
+
+
+
+/**
+ * Full room queue and playback snapshot broadcast by the host.
+ */
+data class FfiSyncState (
+    var `queue`: List<FfiTrack>
+    , 
+    var `index`: kotlin.UInt
+    , 
+    var `vid`: kotlin.String
+    , 
+    var `posMs`: kotlin.ULong
+    , 
+    var `playing`: kotlin.Boolean
+    , 
+    /**
+     * Authoritative relay server UTC timestamp (ms) when this state was stamped.
+     */
+    var `serverTsMs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncState: FfiConverterRustBuffer<FfiSyncState> {
+    override fun read(buf: ByteBuffer): FfiSyncState {
+        return FfiSyncState(
+            FfiConverterSequenceTypeFfiTrack.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSyncState) = (
+            FfiConverterSequenceTypeFfiTrack.allocationSize(value.`queue`) +
+            FfiConverterUInt.allocationSize(value.`index`) +
+            FfiConverterString.allocationSize(value.`vid`) +
+            FfiConverterULong.allocationSize(value.`posMs`) +
+            FfiConverterBoolean.allocationSize(value.`playing`) +
+            FfiConverterLong.allocationSize(value.`serverTsMs`)
+    )
+
+    override fun write(value: FfiSyncState, buf: ByteBuffer) {
+            FfiConverterSequenceTypeFfiTrack.write(value.`queue`, buf)
+            FfiConverterUInt.write(value.`index`, buf)
+            FfiConverterString.write(value.`vid`, buf)
+            FfiConverterULong.write(value.`posMs`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+            FfiConverterLong.write(value.`serverTsMs`, buf)
+    }
+}
+
+
+
+/**
+ * Lightweight playback position heartbeat broadcast by the host.
+ */
+data class FfiSyncTick (
+    var `vid`: kotlin.String
+    , 
+    var `posMs`: kotlin.ULong
+    , 
+    var `playing`: kotlin.Boolean
+    , 
+    /**
+     * Authoritative relay server UTC timestamp (ms) when this tick was stamped.
+     */
+    var `serverTsMs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncTick: FfiConverterRustBuffer<FfiSyncTick> {
+    override fun read(buf: ByteBuffer): FfiSyncTick {
+        return FfiSyncTick(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSyncTick) = (
+            FfiConverterString.allocationSize(value.`vid`) +
+            FfiConverterULong.allocationSize(value.`posMs`) +
+            FfiConverterBoolean.allocationSize(value.`playing`) +
+            FfiConverterLong.allocationSize(value.`serverTsMs`)
+    )
+
+    override fun write(value: FfiSyncTick, buf: ByteBuffer) {
+            FfiConverterString.write(value.`vid`, buf)
+            FfiConverterULong.write(value.`posMs`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+            FfiConverterLong.write(value.`serverTsMs`, buf)
+    }
+}
+
+
+
+/**
  * Top Result card returned at the top of categorized search results.
  */
 data class FfiTopResult (
@@ -3157,6 +4047,838 @@ public object FfiConverterTypeFfiStreamKind: FfiConverterRustBuffer<FfiStreamKin
 
 
 /**
+ * Terminal reason a Listen Together session closed.
+ */
+sealed class FfiSyncCloseReason {
+    
+    object NotFound : FfiSyncCloseReason()
+    
+    
+    object CodeTaken : FfiSyncCloseReason()
+    
+    
+    object RoomFull : FfiSyncCloseReason()
+    
+    
+    object HostEnded : FfiSyncCloseReason()
+    
+    
+    object ConnectionLost : FfiSyncCloseReason()
+    
+    
+    data class BadRequest(
+        val `msg`: kotlin.String) : FfiSyncCloseReason()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Custom(
+        val `msg`: kotlin.String) : FfiSyncCloseReason()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncCloseReason : FfiConverterRustBuffer<FfiSyncCloseReason>{
+    override fun read(buf: ByteBuffer): FfiSyncCloseReason {
+        return when(buf.getInt()) {
+            1 -> FfiSyncCloseReason.NotFound
+            2 -> FfiSyncCloseReason.CodeTaken
+            3 -> FfiSyncCloseReason.RoomFull
+            4 -> FfiSyncCloseReason.HostEnded
+            5 -> FfiSyncCloseReason.ConnectionLost
+            6 -> FfiSyncCloseReason.BadRequest(
+                FfiConverterString.read(buf),
+                )
+            7 -> FfiSyncCloseReason.Custom(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiSyncCloseReason): ULong = when(value) {
+        is FfiSyncCloseReason.NotFound -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncCloseReason.CodeTaken -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncCloseReason.RoomFull -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncCloseReason.HostEnded -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncCloseReason.ConnectionLost -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncCloseReason.BadRequest -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`msg`)
+            )
+        }
+        is FfiSyncCloseReason.Custom -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`msg`)
+            )
+        }
+    }
+
+    override fun write(value: FfiSyncCloseReason, buf: ByteBuffer) {
+        when(value) {
+            is FfiSyncCloseReason.NotFound -> {
+                buf.putInt(1)
+                Unit
+            }
+            is FfiSyncCloseReason.CodeTaken -> {
+                buf.putInt(2)
+                Unit
+            }
+            is FfiSyncCloseReason.RoomFull -> {
+                buf.putInt(3)
+                Unit
+            }
+            is FfiSyncCloseReason.HostEnded -> {
+                buf.putInt(4)
+                Unit
+            }
+            is FfiSyncCloseReason.ConnectionLost -> {
+                buf.putInt(5)
+                Unit
+            }
+            is FfiSyncCloseReason.BadRequest -> {
+                buf.putInt(6)
+                FfiConverterString.write(value.`msg`, buf)
+                Unit
+            }
+            is FfiSyncCloseReason.Custom -> {
+                buf.putInt(7)
+                FfiConverterString.write(value.`msg`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * Guest playback or queue request forwarded through the relay to the host.
+ */
+sealed class FfiSyncCommand {
+    
+    data class Add(
+        val `track`: com.ytm.mobile.ffi.FfiTrack) : FfiSyncCommand()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Next(
+        val `track`: com.ytm.mobile.ffi.FfiTrack) : FfiSyncCommand()
+        
+    {
+        
+
+        companion object
+    }
+    
+    object Toggle : FfiSyncCommand()
+    
+    
+    object Skip : FfiSyncCommand()
+    
+    
+    object Prev : FfiSyncCommand()
+    
+    
+    data class Seek(
+        val `posMs`: kotlin.ULong) : FfiSyncCommand()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Jump(
+        val `index`: kotlin.UInt) : FfiSyncCommand()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncCommand : FfiConverterRustBuffer<FfiSyncCommand>{
+    override fun read(buf: ByteBuffer): FfiSyncCommand {
+        return when(buf.getInt()) {
+            1 -> FfiSyncCommand.Add(
+                FfiConverterTypeFfiTrack.read(buf),
+                )
+            2 -> FfiSyncCommand.Next(
+                FfiConverterTypeFfiTrack.read(buf),
+                )
+            3 -> FfiSyncCommand.Toggle
+            4 -> FfiSyncCommand.Skip
+            5 -> FfiSyncCommand.Prev
+            6 -> FfiSyncCommand.Seek(
+                FfiConverterULong.read(buf),
+                )
+            7 -> FfiSyncCommand.Jump(
+                FfiConverterUInt.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiSyncCommand): ULong = when(value) {
+        is FfiSyncCommand.Add -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiTrack.allocationSize(value.`track`)
+            )
+        }
+        is FfiSyncCommand.Next -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiTrack.allocationSize(value.`track`)
+            )
+        }
+        is FfiSyncCommand.Toggle -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncCommand.Skip -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncCommand.Prev -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncCommand.Seek -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`posMs`)
+            )
+        }
+        is FfiSyncCommand.Jump -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`index`)
+            )
+        }
+    }
+
+    override fun write(value: FfiSyncCommand, buf: ByteBuffer) {
+        when(value) {
+            is FfiSyncCommand.Add -> {
+                buf.putInt(1)
+                FfiConverterTypeFfiTrack.write(value.`track`, buf)
+                Unit
+            }
+            is FfiSyncCommand.Next -> {
+                buf.putInt(2)
+                FfiConverterTypeFfiTrack.write(value.`track`, buf)
+                Unit
+            }
+            is FfiSyncCommand.Toggle -> {
+                buf.putInt(3)
+                Unit
+            }
+            is FfiSyncCommand.Skip -> {
+                buf.putInt(4)
+                Unit
+            }
+            is FfiSyncCommand.Prev -> {
+                buf.putInt(5)
+                Unit
+            }
+            is FfiSyncCommand.Seek -> {
+                buf.putInt(6)
+                FfiConverterULong.write(value.`posMs`, buf)
+                Unit
+            }
+            is FfiSyncCommand.Jump -> {
+                buf.putInt(7)
+                FfiConverterUInt.write(value.`index`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * Real-time event pushed from the Rust WebSocket task to Android.
+ */
+sealed class FfiSyncEvent {
+    
+    data class Connecting(
+        val `code`: kotlin.String, 
+        val `serverUrl`: kotlin.String) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Welcome(
+        val `code`: kotlin.String, 
+        val `youId`: kotlin.String, 
+        val `hostId`: kotlin.String, 
+        val `allowGuestControl`: kotlin.Boolean, 
+        val `allowGuestQueue`: kotlin.Boolean, 
+        val `members`: List<com.ytm.mobile.ffi.FfiSyncMember>, 
+        val `serverNowMs`: kotlin.Long, 
+        val `clockOffsetMs`: kotlin.Long, 
+        val `rttMs`: kotlin.Long?) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Members(
+        val `hostId`: kotlin.String, 
+        val `members`: List<com.ytm.mobile.ffi.FfiSyncMember>) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Control(
+        val `allowGuestControl`: kotlin.Boolean, 
+        val `allowGuestQueue`: kotlin.Boolean) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class State(
+        val `state`: com.ytm.mobile.ffi.FfiSyncState, 
+        val `clockOffsetMs`: kotlin.Long, 
+        val `rttMs`: kotlin.Long?, 
+        val `seq`: kotlin.ULong) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Tick(
+        val `tick`: com.ytm.mobile.ffi.FfiSyncTick, 
+        val `clockOffsetMs`: kotlin.Long, 
+        val `rttMs`: kotlin.Long?, 
+        val `seq`: kotlin.ULong) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class GuestRequest(
+        val `fromId`: kotlin.String, 
+        val `fromName`: kotlin.String, 
+        val `command`: com.ytm.mobile.ffi.FfiSyncCommand) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class ClockSync(
+        val `clockOffsetMs`: kotlin.Long, 
+        val `rttMs`: kotlin.Long) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Notice(
+        val `kind`: com.ytm.mobile.ffi.FfiSyncNoticeKind) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Reconnecting(
+        val `attempt`: kotlin.UInt) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Closed(
+        val `reason`: com.ytm.mobile.ffi.FfiSyncCloseReason) : FfiSyncEvent()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncEvent : FfiConverterRustBuffer<FfiSyncEvent>{
+    override fun read(buf: ByteBuffer): FfiSyncEvent {
+        return when(buf.getInt()) {
+            1 -> FfiSyncEvent.Connecting(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            2 -> FfiSyncEvent.Welcome(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterSequenceTypeFfiSyncMember.read(buf),
+                FfiConverterLong.read(buf),
+                FfiConverterLong.read(buf),
+                FfiConverterOptionalLong.read(buf),
+                )
+            3 -> FfiSyncEvent.Members(
+                FfiConverterString.read(buf),
+                FfiConverterSequenceTypeFfiSyncMember.read(buf),
+                )
+            4 -> FfiSyncEvent.Control(
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            5 -> FfiSyncEvent.State(
+                FfiConverterTypeFfiSyncState.read(buf),
+                FfiConverterLong.read(buf),
+                FfiConverterOptionalLong.read(buf),
+                FfiConverterULong.read(buf),
+                )
+            6 -> FfiSyncEvent.Tick(
+                FfiConverterTypeFfiSyncTick.read(buf),
+                FfiConverterLong.read(buf),
+                FfiConverterOptionalLong.read(buf),
+                FfiConverterULong.read(buf),
+                )
+            7 -> FfiSyncEvent.GuestRequest(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterTypeFfiSyncCommand.read(buf),
+                )
+            8 -> FfiSyncEvent.ClockSync(
+                FfiConverterLong.read(buf),
+                FfiConverterLong.read(buf),
+                )
+            9 -> FfiSyncEvent.Notice(
+                FfiConverterTypeFfiSyncNoticeKind.read(buf),
+                )
+            10 -> FfiSyncEvent.Reconnecting(
+                FfiConverterUInt.read(buf),
+                )
+            11 -> FfiSyncEvent.Closed(
+                FfiConverterTypeFfiSyncCloseReason.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiSyncEvent): ULong = when(value) {
+        is FfiSyncEvent.Connecting -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`code`)
+                + FfiConverterString.allocationSize(value.`serverUrl`)
+            )
+        }
+        is FfiSyncEvent.Welcome -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`code`)
+                + FfiConverterString.allocationSize(value.`youId`)
+                + FfiConverterString.allocationSize(value.`hostId`)
+                + FfiConverterBoolean.allocationSize(value.`allowGuestControl`)
+                + FfiConverterBoolean.allocationSize(value.`allowGuestQueue`)
+                + FfiConverterSequenceTypeFfiSyncMember.allocationSize(value.`members`)
+                + FfiConverterLong.allocationSize(value.`serverNowMs`)
+                + FfiConverterLong.allocationSize(value.`clockOffsetMs`)
+                + FfiConverterOptionalLong.allocationSize(value.`rttMs`)
+            )
+        }
+        is FfiSyncEvent.Members -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`hostId`)
+                + FfiConverterSequenceTypeFfiSyncMember.allocationSize(value.`members`)
+            )
+        }
+        is FfiSyncEvent.Control -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterBoolean.allocationSize(value.`allowGuestControl`)
+                + FfiConverterBoolean.allocationSize(value.`allowGuestQueue`)
+            )
+        }
+        is FfiSyncEvent.State -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiSyncState.allocationSize(value.`state`)
+                + FfiConverterLong.allocationSize(value.`clockOffsetMs`)
+                + FfiConverterOptionalLong.allocationSize(value.`rttMs`)
+                + FfiConverterULong.allocationSize(value.`seq`)
+            )
+        }
+        is FfiSyncEvent.Tick -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiSyncTick.allocationSize(value.`tick`)
+                + FfiConverterLong.allocationSize(value.`clockOffsetMs`)
+                + FfiConverterOptionalLong.allocationSize(value.`rttMs`)
+                + FfiConverterULong.allocationSize(value.`seq`)
+            )
+        }
+        is FfiSyncEvent.GuestRequest -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`fromId`)
+                + FfiConverterString.allocationSize(value.`fromName`)
+                + FfiConverterTypeFfiSyncCommand.allocationSize(value.`command`)
+            )
+        }
+        is FfiSyncEvent.ClockSync -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`clockOffsetMs`)
+                + FfiConverterLong.allocationSize(value.`rttMs`)
+            )
+        }
+        is FfiSyncEvent.Notice -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiSyncNoticeKind.allocationSize(value.`kind`)
+            )
+        }
+        is FfiSyncEvent.Reconnecting -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`attempt`)
+            )
+        }
+        is FfiSyncEvent.Closed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeFfiSyncCloseReason.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: FfiSyncEvent, buf: ByteBuffer) {
+        when(value) {
+            is FfiSyncEvent.Connecting -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`code`, buf)
+                FfiConverterString.write(value.`serverUrl`, buf)
+                Unit
+            }
+            is FfiSyncEvent.Welcome -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`code`, buf)
+                FfiConverterString.write(value.`youId`, buf)
+                FfiConverterString.write(value.`hostId`, buf)
+                FfiConverterBoolean.write(value.`allowGuestControl`, buf)
+                FfiConverterBoolean.write(value.`allowGuestQueue`, buf)
+                FfiConverterSequenceTypeFfiSyncMember.write(value.`members`, buf)
+                FfiConverterLong.write(value.`serverNowMs`, buf)
+                FfiConverterLong.write(value.`clockOffsetMs`, buf)
+                FfiConverterOptionalLong.write(value.`rttMs`, buf)
+                Unit
+            }
+            is FfiSyncEvent.Members -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`hostId`, buf)
+                FfiConverterSequenceTypeFfiSyncMember.write(value.`members`, buf)
+                Unit
+            }
+            is FfiSyncEvent.Control -> {
+                buf.putInt(4)
+                FfiConverterBoolean.write(value.`allowGuestControl`, buf)
+                FfiConverterBoolean.write(value.`allowGuestQueue`, buf)
+                Unit
+            }
+            is FfiSyncEvent.State -> {
+                buf.putInt(5)
+                FfiConverterTypeFfiSyncState.write(value.`state`, buf)
+                FfiConverterLong.write(value.`clockOffsetMs`, buf)
+                FfiConverterOptionalLong.write(value.`rttMs`, buf)
+                FfiConverterULong.write(value.`seq`, buf)
+                Unit
+            }
+            is FfiSyncEvent.Tick -> {
+                buf.putInt(6)
+                FfiConverterTypeFfiSyncTick.write(value.`tick`, buf)
+                FfiConverterLong.write(value.`clockOffsetMs`, buf)
+                FfiConverterOptionalLong.write(value.`rttMs`, buf)
+                FfiConverterULong.write(value.`seq`, buf)
+                Unit
+            }
+            is FfiSyncEvent.GuestRequest -> {
+                buf.putInt(7)
+                FfiConverterString.write(value.`fromId`, buf)
+                FfiConverterString.write(value.`fromName`, buf)
+                FfiConverterTypeFfiSyncCommand.write(value.`command`, buf)
+                Unit
+            }
+            is FfiSyncEvent.ClockSync -> {
+                buf.putInt(8)
+                FfiConverterLong.write(value.`clockOffsetMs`, buf)
+                FfiConverterLong.write(value.`rttMs`, buf)
+                Unit
+            }
+            is FfiSyncEvent.Notice -> {
+                buf.putInt(9)
+                FfiConverterTypeFfiSyncNoticeKind.write(value.`kind`, buf)
+                Unit
+            }
+            is FfiSyncEvent.Reconnecting -> {
+                buf.putInt(10)
+                FfiConverterUInt.write(value.`attempt`, buf)
+                Unit
+            }
+            is FfiSyncEvent.Closed -> {
+                buf.putInt(11)
+                FfiConverterTypeFfiSyncCloseReason.write(value.`reason`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * Non-fatal server notice while the room stays open.
+ */
+sealed class FfiSyncNoticeKind {
+    
+    object DeniedPlayback : FfiSyncNoticeKind()
+    
+    
+    object DeniedQueue : FfiSyncNoticeKind()
+    
+    
+    object DeniedHostOnly : FfiSyncNoticeKind()
+    
+    
+    object RateLimited : FfiSyncNoticeKind()
+    
+    
+    data class Custom(
+        val `msg`: kotlin.String) : FfiSyncNoticeKind()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSyncNoticeKind : FfiConverterRustBuffer<FfiSyncNoticeKind>{
+    override fun read(buf: ByteBuffer): FfiSyncNoticeKind {
+        return when(buf.getInt()) {
+            1 -> FfiSyncNoticeKind.DeniedPlayback
+            2 -> FfiSyncNoticeKind.DeniedQueue
+            3 -> FfiSyncNoticeKind.DeniedHostOnly
+            4 -> FfiSyncNoticeKind.RateLimited
+            5 -> FfiSyncNoticeKind.Custom(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiSyncNoticeKind): ULong = when(value) {
+        is FfiSyncNoticeKind.DeniedPlayback -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncNoticeKind.DeniedQueue -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncNoticeKind.DeniedHostOnly -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncNoticeKind.RateLimited -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiSyncNoticeKind.Custom -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`msg`)
+            )
+        }
+    }
+
+    override fun write(value: FfiSyncNoticeKind, buf: ByteBuffer) {
+        when(value) {
+            is FfiSyncNoticeKind.DeniedPlayback -> {
+                buf.putInt(1)
+                Unit
+            }
+            is FfiSyncNoticeKind.DeniedQueue -> {
+                buf.putInt(2)
+                Unit
+            }
+            is FfiSyncNoticeKind.DeniedHostOnly -> {
+                buf.putInt(3)
+                Unit
+            }
+            is FfiSyncNoticeKind.RateLimited -> {
+                buf.putInt(4)
+                Unit
+            }
+            is FfiSyncNoticeKind.Custom -> {
+                buf.putInt(5)
+                FfiConverterString.write(value.`msg`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * Entity type represented by a search Top Result card.
  */
 
@@ -3192,6 +4914,69 @@ public object FfiConverterTypeFfiTopResultKind: FfiConverterRustBuffer<FfiTopRes
 }
 
 
+
+
+
+
+
+/**
+ * Thread-safe callback implemented on the Android side to receive real-time Sync Play events.
+ */
+public interface SyncPlayListener {
+    
+    fun `onEvent`(`event`: FfiSyncEvent)
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceSyncPlayListener {
+    internal object `onEvent`: UniffiCallbackInterfaceSyncPlayListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeSyncPlayListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onEvent`(
+                    FfiConverterTypeFfiSyncEvent.lift(`event`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeSyncPlayListener.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeSyncPlayListener.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceSyncPlayListener.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `onEvent`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_ytm_ffi_fn_init_callback_vtable_syncplaylistener(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeSyncPlayListener: FfiConverterCallbackInterface<SyncPlayListener>()
 
 
 
@@ -3285,6 +5070,38 @@ public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
         } else {
             buf.put(1)
             FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?> {
+    override fun read(buf: ByteBuffer): kotlin.Long? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterLong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Long?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterLong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Long?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterLong.write(value, buf)
         }
     }
 }
@@ -3679,6 +5496,34 @@ public object FfiConverterSequenceTypeFfiPlaylistItem: FfiConverterRustBuffer<Li
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFfiSyncMember: FfiConverterRustBuffer<List<FfiSyncMember>> {
+    override fun read(buf: ByteBuffer): List<FfiSyncMember> {
+        val len = buf.getInt()
+        return List<FfiSyncMember>(len) {
+            FfiConverterTypeFfiSyncMember.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiSyncMember>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiSyncMember.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiSyncMember>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiSyncMember.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiTrack>> {
     override fun read(buf: ByteBuffer): List<FfiTrack> {
         val len = buf.getInt()
@@ -3700,6 +5545,19 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
         }
     }
 }
+        /**
+         * Returns the default Listen Together relay URL documented in `PRIVACY.md`.
+         */ fun `defaultSyncServerUrl`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_default_sync_server_url(
+    
+        _status)
+}
+    )
+    }
+    
+
         /**
          * Fetch an artist's profile, top songs, albums/singles, playlists, and similar artists.
          */
@@ -3876,6 +5734,20 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
     
 
         /**
+         * Extract and normalize a 6-character Listen Together room code from raw code or share link.
+         */ fun `normalizeSyncRoomCode`(`input`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_normalize_sync_room_code(
+    
+        
+        FfiConverterString.lower(`input`),_status)
+}
+    )
+    }
+    
+
+        /**
          * Categorized search across Top Result, Songs, Artists, Albums, and Playlists.
          */
     @Throws(FfiException::class) fun `searchAll`(`query`: kotlin.String): FfiSearchResults {
@@ -3900,6 +5772,22 @@ public object FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer<List<FfiT
     
         
         FfiConverterString.lower(`query`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Validate and normalize a custom Listen Together relay URL (`ws://` or `wss://`).
+         * Empty input resolves to the default relay URL.
+         */
+    @Throws(FfiException::class) fun `validateSyncServerUrl`(`input`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_ytm_ffi_fn_func_validate_sync_server_url(
+    
+        
+        FfiConverterString.lower(`input`),_status)
 }
     )
     }

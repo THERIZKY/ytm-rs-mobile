@@ -96,6 +96,7 @@ private fun YtmAppContent(
     var pendingTrackForNewPlaylist by remember { mutableStateOf<FfiTrack?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showSyncPlaySheet by remember { mutableStateOf(false) }
 
     // Continuous 0f..1f gesture progress states for smooth swipe transitions
     val playerExpandProgress = remember { Animatable(0f) }
@@ -116,6 +117,11 @@ private fun YtmAppContent(
             viewModel.dismissToast()
         }
     }
+
+    SyncPlayToastObserver(
+        viewModel = viewModel,
+        snackbarHostState = snackbarHostState,
+    )
 
     val currentTrack = state.currentTrack
     LaunchedEffect(currentTrack == null) {
@@ -248,6 +254,8 @@ private fun YtmAppContent(
                     onRefresh = viewModel::refreshHomeFeed,
                     onOpenSearch = { viewModel.selectTab(AppTab.SEARCH) },
                     onOpenSettings = viewModel::openSettings,
+                    syncPlayStateFlow = viewModel.syncPlayState,
+                    onOpenSyncPlay = { showSyncPlaySheet = true },
                     downloadedIds = state.downloads.downloadedIds,
                     downloadProgressById = state.downloads.progressById,
                 )
@@ -557,6 +565,8 @@ private fun YtmAppContent(
                 onToggleBluetoothAutoResume = viewModel::setBluetoothAutoResumeEnabled,
                 onSyncEqualizer = viewModel::syncEqualizer,
                 onUpdateEqualizer = viewModel::updateEqualizerConfig,
+                onUpdateCustomSyncServerUrl = viewModel::setCustomSyncServerUrl,
+                onShowToast = viewModel::showToast,
             )
         }
 
@@ -577,6 +587,8 @@ private fun YtmAppContent(
                     isLoading = state.queue.isResolving || state.playback.isBuffering,
                     positionMsFlow = viewModel.playbackPositionMs,
                     durationMs = state.playback.durationMs,
+                    syncPlayStateFlow = viewModel.syncPlayState,
+                    onOpenSyncPlay = { showSyncPlaySheet = true },
                     onExpand = { viewModel.setPlayerExpanded(true) },
                     onTogglePlayPause = viewModel::togglePlayPause,
                     modifier = Modifier.draggable(
@@ -622,6 +634,7 @@ private fun YtmAppContent(
                 isDownloaded = state.isTrackDownloaded(currentTrack.id),
                 downloadProgress = state.downloadProgress(currentTrack.id),
                 sleepTimerFlow = viewModel.sleepTimerState,
+                syncPlayStateFlow = viewModel.syncPlayState,
                 hasLyrics = state.lyrics.activeSource?.lines?.isNotEmpty() == true,
                 isDrawerExpandedState = state.navigation.isDrawerExpanded,
                 drawerTab = state.navigation.drawerTab,
@@ -639,10 +652,12 @@ private fun YtmAppContent(
                 onCancelDownloadClick = { viewModel.cancelDownload(currentTrack.id) },
                 onRemoveDownloadClick = { viewModel.removeDownload(currentTrack) },
                 onOpenSleepTimer = { showSleepTimerSheet = true },
+                onOpenSyncPlay = { showSyncPlaySheet = true },
                 onSaveToPlaylist = { playlistPickerTrack = currentTrack },
                 onOpenTrackMenu = { openTrackMenu(currentTrack, null, true) },
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onSeekTo = viewModel::seekTo,
+                onSeekByDelta = viewModel::seekByDelta,
                 onSkipPrevious = viewModel::skipToPrevious,
                 onSkipNext = viewModel::skipToNext,
                 onShuffleQueue = viewModel::shuffleQueue,
@@ -717,6 +732,28 @@ private fun YtmAppContent(
         )
     }
 
+    // Sync Play (Listen Together) Bottom Sheet
+    if (showSyncPlaySheet) {
+        SyncPlayBottomSheet(
+            syncStateFlow = viewModel.syncPlayState,
+            metricsFlow = viewModel.syncPlayMetrics,
+            savedDisplayName = state.settings.settings.syncDisplayName,
+            configuredServerUrl = state.settings.settings.customSyncServerUrl,
+            onDismiss = { showSyncPlaySheet = false },
+            onCreateRoom = viewModel::createSyncRoom,
+            onJoinRoom = viewModel::joinSyncRoom,
+            onLeaveRoom = viewModel::leaveSyncRoom,
+            onUpdatePermissions = viewModel::updateSyncPermissions,
+            onForceResync = viewModel::forceSyncResync,
+            onClearError = viewModel::clearSyncErrorFeedback,
+            onOpenSettings = {
+                showSyncPlaySheet = false
+                viewModel.openSettings()
+            },
+            onShowToast = viewModel::showToast,
+        )
+    }
+
     // Save-to-Playlist Picker Bottom Sheet
     val targetPickerTrack = playlistPickerTrack
     if (targetPickerTrack != null) {
@@ -745,6 +782,23 @@ private fun YtmAppContent(
                 viewModel.createLocalPlaylist(name, initialTrack = pendingTrackForNewPlaylist)
             },
         )
+    }
+}
+
+@Composable
+private fun SyncPlayToastObserver(
+    viewModel: PlayerViewModel,
+    snackbarHostState: SnackbarHostState,
+) {
+    val strings = appStrings()
+    val feedback by viewModel.syncPlayToastFeedback.collectAsStateWithLifecycle()
+    LaunchedEffect(feedback) {
+        val current = feedback ?: return@LaunchedEffect
+        val message = resolveSyncFeedback(strings, current)
+        if (message.isNotBlank()) {
+            snackbarHostState.showSnackbar(message)
+        }
+        viewModel.dismissSyncToastFeedback()
     }
 }
 

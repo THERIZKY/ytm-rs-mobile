@@ -18,6 +18,8 @@ object PlaybackCommands {
     const val EXTRA_SLEEP_MINUTES = "minutes"
 
     const val ACTION_SYNC_EQUALIZER = "com.ytm.mobile.action.SYNC_EQUALIZER"
+    const val ACTION_SEEK_BY_DELTA = "com.ytm.mobile.action.SEEK_BY_DELTA"
+    const val EXTRA_DELTA_MS = "delta_ms"
 }
 
 @Immutable
@@ -100,6 +102,53 @@ object PlaybackQueueStore {
                 isLoadingRadio = false,
             )
         }
+    }
+
+    fun insertAfterCurrent(track: FfiTrack): Boolean {
+        var startedEmpty = false
+        _state.update { current ->
+            if (current.tracks.isEmpty() || current.currentIndex !in current.tracks.indices) {
+                startedEmpty = true
+                val generation = generationCounter.incrementAndGet()
+                return@update QueueState(
+                    queueGeneration = generation,
+                    tracks = listOf(track),
+                    currentIndex = 0,
+                    sourceLabel = "Playing from Radio",
+                    autoMixEnabled = true,
+                    isResolving = true,
+                )
+            }
+            val splitAt = current.currentIndex + 1
+            val playedAndCurrent = current.tracks.subList(0, splitAt)
+            val upcoming = current.tracks.subList(splitAt, current.tracks.size)
+            current.copy(tracks = playedAndCurrent + track + upcoming)
+        }
+        return startedEmpty
+    }
+
+    fun setRemoteSyncQueue(
+        tracks: List<FfiTrack>,
+        currentIndex: Int,
+        sourceLabel: String,
+    ): Long {
+        val generation = generationCounter.incrementAndGet()
+        val clamped = if (tracks.isEmpty()) -1 else currentIndex.coerceIn(0, tracks.lastIndex)
+        val existing = _state.value
+        val sameCurrent = clamped >= 0 && existing.currentTrack?.id == tracks.getOrNull(clamped)?.id
+        _state.value = QueueState(
+            queueGeneration = generation,
+            tracks = tracks,
+            currentIndex = clamped,
+            sourceLabel = sourceLabel,
+            autoMixEnabled = false,
+            isLoadingRadio = false,
+            currentStream = if (sameCurrent) existing.currentStream else null,
+            isPlayingOffline = if (sameCurrent) existing.isPlayingOffline else false,
+            isResolving = if (sameCurrent) existing.isResolving else clamped >= 0,
+            errorMessage = null,
+        )
+        return generation
     }
 
     fun insertNext(track: FfiTrack) {

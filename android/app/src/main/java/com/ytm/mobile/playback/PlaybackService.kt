@@ -36,6 +36,7 @@ import com.ytm.mobile.data.LocalStorage
 import com.ytm.mobile.data.OfflineDownloadManager
 import com.ytm.mobile.data.YtmRepository
 import com.ytm.mobile.ffi.FfiStreamKind
+import com.ytm.mobile.ffi.FfiTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +96,7 @@ class PlaybackService : MediaSessionService() {
                 return
             }
             if (!currentSettings.bluetoothAutoResumeEnabled) return
+            if (SyncPlayManager.isGuestActive) return
             val hasExternalAudioSink = addedDevices.any(::isAutoResumeOutputDevice)
             if (!hasExternalAudioSink) return
 
@@ -175,8 +177,71 @@ class PlaybackService : MediaSessionService() {
             hasPrevious = {
                 PlaybackQueueStore.state.value.hasPrevious || exoPlayer.currentPosition > RESTART_THRESHOLD_MS
             },
-            onSkipNext = { skipToNext() },
-            onSkipPrevious = { skipToPrevious() },
+            onSkipNext = {
+                if (SyncPlayManager.isGuestActive) {
+                    SyncPlayManager.requestGuestSkipNext()
+                } else {
+                    skipToNext()
+                }
+            },
+            onSkipPrevious = {
+                if (SyncPlayManager.isGuestActive) {
+                    SyncPlayManager.requestGuestSkipPrevious()
+                } else {
+                    skipToPrevious()
+                }
+            },
+        )
+
+        SyncPlayManager.attachService(
+            context = this,
+            playbackBridge = object : SyncPlaybackBridge {
+                override val exoPlayer: ExoPlayer
+                    get() = this@PlaybackService.exoPlayer
+
+                override val serviceScope: CoroutineScope
+                    get() = this@PlaybackService.serviceScope
+
+                override fun loadTrackForSync(
+                    tracks: List<FfiTrack>,
+                    index: Int,
+                    initialPositionMs: Long,
+                    playWhenReady: Boolean,
+                    isRemoteGuestSync: Boolean,
+                ) {
+                    val roomCode = SyncPlayManager.state.value.roomCode
+                    PlaybackQueueStore.setRemoteSyncQueue(
+                        tracks = tracks,
+                        currentIndex = index,
+                        sourceLabel = if (roomCode.isNotBlank()) "Sync Play • $roomCode" else "Sync Play",
+                    )
+                    playQueueIndex(
+                        index = index,
+                        preferHls = false,
+                        startPositionMs = initialPositionMs,
+                        playWhenReady = playWhenReady,
+                        isRemoteGuestSync = isRemoteGuestSync,
+                    )
+                }
+
+                override fun playHostQueueIndex(index: Int, startPositionMs: Long) {
+                    playQueueIndex(
+                        index = index,
+                        preferHls = false,
+                        startPositionMs = startPositionMs,
+                        playWhenReady = true,
+                        isRemoteGuestSync = false,
+                    )
+                }
+
+                override fun skipHostNext() {
+                    skipToNext()
+                }
+
+                override fun skipHostPrevious() {
+                    skipToPrevious()
+                }
+            },
         )
 
         val openAppIntent = PendingIntent.getActivity(
@@ -196,6 +261,7 @@ class PlaybackService : MediaSessionService() {
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
 
         observeQueueCommands()
+        observeHostQueueListChanges()
         observeSettings()
     }
 
@@ -206,6 +272,24 @@ class PlaybackService : MediaSessionService() {
                 .distinctUntilChanged()
                 .collect {
                     forwardingPlayer.notifyQueueCommandsChanged()
+                }
+        }
+    }
+
+    private fun observeHostQueueListChanges() {
+        serviceScope.launch {
+            var lastIds: List<String> = emptyList()
+            var lastIndex: Int = -1
+            PlaybackQueueStore.state
+                .map { it.tracks.map(FfiTrack::id) to it.currentIndex }
+                .distinctUntilChanged()
+                .collect { (ids, index) ->
+                    val listModifiedOnSameTrack = ids != lastIds && index == lastIndex && index >= 0
+                    lastIds = ids
+                    lastIndex = index
+                    if (listModifiedOnSameTrack && SyncPlayManager.isHostActive && !SyncPlayManager.isApplyingRemoteSync()) {
+                        SyncPlayManager.onHostQueueChanged()
+                    }
                 }
         }
     }
@@ -236,12 +320,13 @@ class PlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        if (!SyncPlayManager.isActive && (player == null || !player.playWhenReady || player.mediaItemCount == 0)) {
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        SyncPlayManager.detachService()
         runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
         resolveJob?.cancel()
         radioTailJob?.cancel()
@@ -269,6 +354,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(PlaybackCommands.ACTION_PLAY_INDEX, Bundle.EMPTY))
                 .add(SessionCommand(PlaybackCommands.ACTION_SET_SLEEP_TIMER, Bundle.EMPTY))
                 .add(SessionCommand(PlaybackCommands.ACTION_SYNC_EQUALIZER, Bundle.EMPTY))
+                .add(SessionCommand(PlaybackCommands.ACTION_SEEK_BY_DELTA, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(commands)
@@ -287,7 +373,11 @@ class PlaybackService : MediaSessionService() {
                         PlaybackCommands.EXTRA_INDEX,
                         PlaybackQueueStore.state.value.currentIndex,
                     )
-                    playQueueIndex(index)
+                    if (SyncPlayManager.isGuestActive) {
+                        SyncPlayManager.requestGuestJumpToIndex(index)
+                    } else {
+                        playQueueIndex(index)
+                    }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
@@ -303,6 +393,23 @@ class PlaybackService : MediaSessionService() {
                         audioEffects.attachToSession(exoPlayer.audioSessionId)
                     }
                     audioEffects.ensureEqualizerReady()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                PlaybackCommands.ACTION_SEEK_BY_DELTA -> {
+                    val deltaMs = args.getLong(PlaybackCommands.EXTRA_DELTA_MS, 0L)
+                    if (SyncPlayManager.isGuestActive) {
+                        SyncPlayManager.requestGuestSeekByDelta(deltaMs)
+                    } else {
+                        val rawDuration = exoPlayer.duration
+                        val nextRaw = (exoPlayer.currentPosition + deltaMs).coerceAtLeast(0L)
+                        val clamped = if (rawDuration != C.TIME_UNSET && rawDuration > 0L) {
+                            nextRaw.coerceAtMost((rawDuration - 200L).coerceAtLeast(0L))
+                        } else {
+                            nextRaw
+                        }
+                        exoPlayer.seekTo(clamped)
+                    }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
             }
@@ -363,7 +470,33 @@ class PlaybackService : MediaSessionService() {
             audioEffects.attachToSession(audioSessionId)
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (SyncPlayManager.isHostActive && !SyncPlayManager.isApplyingRemoteSync()) {
+                SyncPlayManager.onHostPlayPauseChanged(
+                    playWhenReady = playWhenReady,
+                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                )
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                SyncPlayManager.isHostActive &&
+                !SyncPlayManager.isApplyingRemoteSync()
+            ) {
+                SyncPlayManager.onHostSeeked(newPosition.positionMs.coerceAtLeast(0L))
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                SyncPlayManager.onPlayerStateReady()
+                return
+            }
             if (playbackState == Player.STATE_ENDED) {
                 if (PlaybackRuntimeState.sleepTimer.value == SleepTimerState.EndOfTrack) {
                     exoPlayer.pause()
@@ -372,7 +505,7 @@ class PlaybackService : MediaSessionService() {
                     PlaybackRuntimeState.emitSleepTimerPaused()
                     return
                 }
-                if (PlaybackQueueStore.state.value.hasNext) {
+                if (!SyncPlayManager.isGuestActive && PlaybackQueueStore.state.value.hasNext) {
                     skipToNext()
                 }
             }
@@ -396,6 +529,8 @@ class PlaybackService : MediaSessionService() {
                     index = queueState.currentIndex,
                     preferHls = true,
                     startPositionMs = resumePositionMs,
+                    playWhenReady = exoPlayer.playWhenReady,
+                    isRemoteGuestSync = SyncPlayManager.isGuestActive,
                 )
                 return
             }
@@ -429,13 +564,23 @@ class PlaybackService : MediaSessionService() {
         index: Int,
         preferHls: Boolean = false,
         startPositionMs: Long = 0L,
+        playWhenReady: Boolean = true,
+        isRemoteGuestSync: Boolean = false,
     ) {
         val track = PlaybackQueueStore.selectIndex(index) ?: return
         if (!preferHls) {
             hlsFallbackAttemptedForTrackId = null
         }
         forwardingPlayer.notifyQueueCommandsChanged()
-        maybeExtendQueueWithRadio(index)
+        if (!isRemoteGuestSync) {
+            maybeExtendQueueWithRadio(index)
+            if (SyncPlayManager.isHostActive && !SyncPlayManager.isApplyingRemoteSync()) {
+                SyncPlayManager.onHostQueueChanged(
+                    explicitPositionMs = startPositionMs,
+                    explicitPlaying = playWhenReady,
+                )
+            }
+        }
 
         resolveJob?.cancel()
         resolveJob = serviceScope.launch {
@@ -450,10 +595,22 @@ class PlaybackService : MediaSessionService() {
                         PlaybackQueueStore.setPlayingOffline()
                         audioEffects.updateTrackLoudness(null)
                         val mediaItem = TrackMediaMapper.toOfflineMediaItem(track, offlineEntry)
-                        exoPlayer.volume = 1.0f
-                        exoPlayer.setMediaItem(mediaItem, startPositionMs)
-                        exoPlayer.prepare()
-                        exoPlayer.playWhenReady = true
+                        val (effectivePosMs, effectivePlay) = if (isRemoteGuestSync) {
+                            SyncPlayManager.computeFreshStartPositionForGuest(track.id, startPositionMs)
+                        } else {
+                            startPositionMs to playWhenReady
+                        }
+                        val applyPlayback = {
+                            exoPlayer.volume = 1.0f
+                            exoPlayer.setMediaItem(mediaItem, effectivePosMs)
+                            exoPlayer.prepare()
+                            exoPlayer.playWhenReady = effectivePlay
+                        }
+                        if (isRemoteGuestSync) {
+                            SyncPlayManager.runWithRemoteSyncGuard(applyPlayback)
+                        } else {
+                            applyPlayback()
+                        }
                         forwardingPlayer.notifyQueueCommandsChanged()
                     }
                     return@launch
@@ -471,10 +628,22 @@ class PlaybackService : MediaSessionService() {
                     PlaybackQueueStore.setResolvedStream(streamInfo)
                     audioEffects.updateTrackLoudness(streamInfo.loudnessDb)
                     val mediaItem = TrackMediaMapper.toMediaItem(track, streamInfo, quality)
-                    exoPlayer.volume = 1.0f
-                    exoPlayer.setMediaItem(mediaItem, startPositionMs)
-                    exoPlayer.prepare()
-                    exoPlayer.playWhenReady = true
+                    val (effectivePosMs, effectivePlay) = if (isRemoteGuestSync) {
+                        SyncPlayManager.computeFreshStartPositionForGuest(track.id, startPositionMs)
+                    } else {
+                        startPositionMs to playWhenReady
+                    }
+                    val applyPlayback = {
+                        exoPlayer.volume = 1.0f
+                        exoPlayer.setMediaItem(mediaItem, effectivePosMs)
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = effectivePlay
+                    }
+                    if (isRemoteGuestSync) {
+                        SyncPlayManager.runWithRemoteSyncGuard(applyPlayback)
+                    } else {
+                        applyPlayback()
+                    }
                     forwardingPlayer.notifyQueueCommandsChanged()
                 }
             } catch (e: CancellationException) {
@@ -594,6 +763,52 @@ class PlaybackService : MediaSessionService() {
         override fun seekToPrevious() = onSkipPrevious()
 
         override fun seekToPreviousMediaItem() = onSkipPrevious()
+
+        override fun play() {
+            if (SyncPlayManager.isGuestActive) {
+                if (!wrappedPlayer.playWhenReady) {
+                    SyncPlayManager.requestGuestTogglePlayPause()
+                }
+                return
+            }
+            super.play()
+        }
+
+        override fun pause() {
+            if (SyncPlayManager.isGuestActive) {
+                if (wrappedPlayer.playWhenReady) {
+                    SyncPlayManager.requestGuestTogglePlayPause()
+                }
+                return
+            }
+            super.pause()
+        }
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (SyncPlayManager.isGuestActive) {
+                if (wrappedPlayer.playWhenReady != playWhenReady) {
+                    SyncPlayManager.requestGuestTogglePlayPause()
+                }
+                return
+            }
+            super.setPlayWhenReady(playWhenReady)
+        }
+
+        override fun seekTo(positionMs: Long) {
+            if (SyncPlayManager.isGuestActive) {
+                SyncPlayManager.requestGuestSeekTo(positionMs)
+                return
+            }
+            super.seekTo(positionMs)
+        }
+
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            if (SyncPlayManager.isGuestActive) {
+                SyncPlayManager.requestGuestSeekTo(positionMs)
+                return
+            }
+            super.seekTo(mediaItemIndex, positionMs)
+        }
     }
 
     companion object {

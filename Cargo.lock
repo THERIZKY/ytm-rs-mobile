@@ -5750,6 +5750,7 @@ version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -8727,13 +8728,18 @@ dependencies = [
  "log",
  "reqwest",
  "roxmltree",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha1 0.10.7",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
  "unicode-normalization",
  "url",
  "uuid 1.27.0",
+ "webpki-roots",
 ]
 
 [[package]]

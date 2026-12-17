@@ -78,3 +78,37 @@ mobile-language-subtitle = Changes app interface language immediately
 mobile-language-system-option = System default ({ $language })
 mobile-made-for-you = Made for you
 mobile-cast = Cast
+mobile-sync-play = Sync Play
+mobile-sync-connected = Connected
+mobile-sync-synced-drift = Synced • ±{ $ms }ms
+mobile-sync-synced-rtt = Synced • { $ms }ms RTT
+mobile-sync-adjusting = Syncing… (±{ $ms }ms)
+mobile-sync-you-suffix = (you)
+mobile-sync-guest-role = Guest
+mobile-sync-share-button = Share
+mobile-sync-resync = Force resync
+mobile-sync-resynced = Resynced with room
+mobile-sync-privacy-note = Relay server: { $server }. Only the room code, your display name, active queue, and playback state are relayed while you're in a room. No audio, account details, or local library data are sent, and room data is deleted when the room ends.
+mobile-sync-server-title = Sync Play relay server
+mobile-sync-server-desc = Leave blank to use the default ytm-rs relay (ytm-rs-jam.grapedjuice.workers.dev)
+mobile-sync-server-default = Default (ytm-rs-jam.grapedjuice.workers.dev)
+mobile-sync-server-hint = wss://your-relay.example.com
+mobile-sync-server-reset = Use default
+mobile-sync-server-saved = Sync Play relay server updated
+mobile-sync-server-invalid = Enter a valid ws:// or wss:// server URL
+mobile-sync-permissions = Room permissions
+mobile-sync-pill-label = Sync • { $code }
+mobile-sync-seek-back-10 = Rewind 10 seconds
+mobile-sync-seek-forward-10 = Forward 10 seconds
+mobile-sync-share-text = Listen together with me on ytm-rs! Room code: { $code } — { $link }
+mobile-sync-members-plural = { $count ->
+    [one] 1 listener
+   *[other] { $count } listeners
+}
+mobile-sync-change-server = Change server
+mobile-sync-host-live-note = You are hosting this room. Everyone follows playback in real time.
+mobile-sync-code-placeholder = Enter room code or link
+mobile-sync-connecting-badge = Connecting…
+mobile-sync-reconnecting-badge = Reconnecting…
+mobile-sync-leave-transfer = Transfer host & leave
+mobile-sync-error-bad-request = Invalid Sync Play request: { $msg }

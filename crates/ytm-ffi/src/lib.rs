@@ -7,9 +7,11 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use ytm_core::client::AllSearchResults;
+use ytm_core::jam::{self, CloseCode, Cmd, CoreEvent, GuestCap, JamClient, JamConfig, Member, NoticeCode, RoomState, Tick};
 use ytm_core::locale::Locale;
 use ytm_core::lyrics::{self, Line, Lyrics, LyricsSet, Part};
 use ytm_core::model::{self, Card, Link, Target, Thumb, Track};
@@ -800,6 +802,543 @@ pub fn get_suggestions(input: String) -> Result<Vec<String>, FfiError> {
     Ok(terms.into_iter().map(|s| s.text).collect())
 }
 
+// ============================================================================
+// Sync Play ("Listen Together" / Jam v1) UniFFI Bridge
+// ============================================================================
+
+const SYNC_QUEUE_BEFORE: usize = 20;
+const SYNC_QUEUE_AFTER: usize = 100;
+
+/// Participant inside an active Listen Together room.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncMember {
+    pub id: String,
+    pub name: String,
+}
+
+/// Full room queue and playback snapshot broadcast by the host.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncState {
+    pub queue: Vec<FfiTrack>,
+    pub index: u32,
+    pub vid: String,
+    pub pos_ms: u64,
+    pub playing: bool,
+    /// Authoritative relay server UTC timestamp (ms) when this state was stamped.
+    pub server_ts_ms: i64,
+}
+
+/// Lightweight playback position heartbeat broadcast by the host.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSyncTick {
+    pub vid: String,
+    pub pos_ms: u64,
+    pub playing: bool,
+    /// Authoritative relay server UTC timestamp (ms) when this tick was stamped.
+    pub server_ts_ms: i64,
+}
+
+/// Guest playback or queue request forwarded through the relay to the host.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncCommand {
+    Add { track: FfiTrack },
+    Next { track: FfiTrack },
+    Toggle,
+    Skip,
+    Prev,
+    Seek { pos_ms: u64 },
+    Jump { index: u32 },
+}
+
+/// Non-fatal server notice while the room stays open.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncNoticeKind {
+    DeniedPlayback,
+    DeniedQueue,
+    DeniedHostOnly,
+    RateLimited,
+    Custom { msg: String },
+}
+
+/// Terminal reason a Listen Together session closed.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncCloseReason {
+    NotFound,
+    CodeTaken,
+    RoomFull,
+    HostEnded,
+    ConnectionLost,
+    BadRequest { msg: String },
+    Custom { msg: String },
+}
+
+/// Real-time event pushed from the Rust WebSocket task to Android.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncEvent {
+    Connecting {
+        code: String,
+        server_url: String,
+    },
+    Welcome {
+        code: String,
+        you_id: String,
+        host_id: String,
+        allow_guest_control: bool,
+        allow_guest_queue: bool,
+        members: Vec<FfiSyncMember>,
+        server_now_ms: i64,
+        clock_offset_ms: i64,
+        rtt_ms: Option<i64>,
+    },
+    Members {
+        host_id: String,
+        members: Vec<FfiSyncMember>,
+    },
+    Control {
+        allow_guest_control: bool,
+        allow_guest_queue: bool,
+    },
+    State {
+        state: FfiSyncState,
+        clock_offset_ms: i64,
+        rtt_ms: Option<i64>,
+        seq: u64,
+    },
+    Tick {
+        tick: FfiSyncTick,
+        clock_offset_ms: i64,
+        rtt_ms: Option<i64>,
+        seq: u64,
+    },
+    GuestRequest {
+        from_id: String,
+        from_name: String,
+        command: FfiSyncCommand,
+    },
+    ClockSync {
+        clock_offset_ms: i64,
+        rtt_ms: i64,
+    },
+    Notice {
+        kind: FfiSyncNoticeKind,
+    },
+    Reconnecting {
+        attempt: u32,
+    },
+    Closed {
+        reason: FfiSyncCloseReason,
+    },
+}
+
+/// Thread-safe callback implemented on the Android side to receive real-time Sync Play events.
+#[uniffi::export(callback_interface)]
+pub trait SyncPlayListener: Send + Sync {
+    fn on_event(&self, event: FfiSyncEvent);
+}
+
+fn to_ffi_member(m: Member) -> FfiSyncMember {
+    FfiSyncMember { id: m.id, name: m.name }
+}
+
+fn from_ffi_track(t: FfiTrack) -> Option<Track> {
+    if !jam::is_video_id(&t.id) {
+        return None;
+    }
+    let artists: Vec<Link> = if !t.artists.is_empty() {
+        t.artists
+            .into_iter()
+            .enumerate()
+            .filter(|(_, name)| !name.trim().is_empty())
+            .map(|(idx, name)| Link { name, id: if idx == 0 { t.artist_browse_id.clone() } else { None } })
+            .collect()
+    } else {
+        t.artist_line
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .enumerate()
+            .map(|(idx, name)| Link { name: name.to_owned(), id: if idx == 0 { t.artist_browse_id.clone() } else { None } })
+            .collect()
+    };
+    let thumbs = t
+        .thumbnail_url
+        .filter(|u| jam::youtube_image(u))
+        .map(|url| vec![Thumb { url, width: 544, height: 544 }])
+        .unwrap_or_default();
+    jam::peer_track(Track {
+        id: t.id,
+        title: t.title,
+        artists,
+        album: t.album.filter(|a| !a.trim().is_empty()).map(|name| Link { name, id: None }),
+        duration: t.duration_secs,
+        thumbs,
+        explicit: t.explicit,
+        ..Default::default()
+    })
+}
+
+fn from_ffi_command(cmd: FfiSyncCommand) -> Result<Cmd, FfiError> {
+    Ok(match cmd {
+        FfiSyncCommand::Add { track } => {
+            let track = from_ffi_track(track).ok_or_else(|| FfiError::Internal { msg: "invalid YouTube video ID".into() })?;
+            Cmd::Add { track }
+        }
+        FfiSyncCommand::Next { track } => {
+            let track = from_ffi_track(track).ok_or_else(|| FfiError::Internal { msg: "invalid YouTube video ID".into() })?;
+            Cmd::Next { track }
+        }
+        FfiSyncCommand::Toggle => Cmd::Toggle,
+        FfiSyncCommand::Skip => Cmd::Skip,
+        FfiSyncCommand::Prev => Cmd::Prev,
+        FfiSyncCommand::Seek { pos_ms } => Cmd::Seek { pos: pos_ms },
+        FfiSyncCommand::Jump { index } => Cmd::Jump { index: index as usize },
+    })
+}
+
+fn to_ffi_command(cmd: Cmd) -> FfiSyncCommand {
+    match cmd {
+        Cmd::Add { track } => FfiSyncCommand::Add { track: to_ffi_track(track) },
+        Cmd::Next { track } => FfiSyncCommand::Next { track: to_ffi_track(track) },
+        Cmd::Toggle => FfiSyncCommand::Toggle,
+        Cmd::Skip => FfiSyncCommand::Skip,
+        Cmd::Prev => FfiSyncCommand::Prev,
+        Cmd::Seek { pos } => FfiSyncCommand::Seek { pos_ms: pos },
+        Cmd::Jump { index } => FfiSyncCommand::Jump { index: index.min(u32::MAX as usize) as u32 },
+    }
+}
+
+fn to_ffi_event(ev: CoreEvent) -> FfiSyncEvent {
+    match ev {
+        CoreEvent::Connecting { code, server_url } => FfiSyncEvent::Connecting { code, server_url },
+        CoreEvent::Welcome { code, you, host, control, queue, members, server_now_ms, clock_offset_ms, rtt_ms } => FfiSyncEvent::Welcome {
+            code,
+            you_id: you,
+            host_id: host,
+            allow_guest_control: control,
+            allow_guest_queue: queue,
+            members: members.into_iter().map(to_ffi_member).collect(),
+            server_now_ms,
+            clock_offset_ms,
+            rtt_ms,
+        },
+        CoreEvent::Members { host, members } => FfiSyncEvent::Members {
+            host_id: host,
+            members: members.into_iter().map(to_ffi_member).collect(),
+        },
+        CoreEvent::Control { on, queue } => FfiSyncEvent::Control {
+            allow_guest_control: on,
+            allow_guest_queue: queue,
+        },
+        CoreEvent::State { state, server_ts_ms, clock_offset_ms, rtt_ms, seq, .. } => FfiSyncEvent::State {
+            state: FfiSyncState {
+                queue: state.queue.into_iter().map(to_ffi_track).collect(),
+                index: state.index.min(u32::MAX as usize) as u32,
+                vid: state.vid,
+                pos_ms: state.pos,
+                playing: state.playing,
+                server_ts_ms,
+            },
+            clock_offset_ms,
+            rtt_ms,
+            seq,
+        },
+        CoreEvent::Tick { tick, server_ts_ms, clock_offset_ms, rtt_ms, seq, .. } => FfiSyncEvent::Tick {
+            tick: FfiSyncTick {
+                vid: tick.vid,
+                pos_ms: tick.pos,
+                playing: tick.playing,
+                server_ts_ms,
+            },
+            clock_offset_ms,
+            rtt_ms,
+            seq,
+        },
+        CoreEvent::Req { from, name, cmd } => FfiSyncEvent::GuestRequest {
+            from_id: from,
+            from_name: name,
+            command: to_ffi_command(cmd),
+        },
+        CoreEvent::ClockSync { clock_offset_ms, rtt_ms } => FfiSyncEvent::ClockSync { clock_offset_ms, rtt_ms },
+        CoreEvent::Notice(kind) => FfiSyncEvent::Notice {
+            kind: match kind {
+                NoticeCode::DeniedPlayback => FfiSyncNoticeKind::DeniedPlayback,
+                NoticeCode::DeniedQueue => FfiSyncNoticeKind::DeniedQueue,
+                NoticeCode::DeniedHostOnly => FfiSyncNoticeKind::DeniedHostOnly,
+                NoticeCode::RateLimited => FfiSyncNoticeKind::RateLimited,
+                NoticeCode::Custom(msg) => FfiSyncNoticeKind::Custom { msg },
+            },
+        },
+        CoreEvent::Reconnecting { attempt } => FfiSyncEvent::Reconnecting { attempt },
+        CoreEvent::Closed(reason) => FfiSyncEvent::Closed {
+            reason: match reason {
+                CloseCode::NotFound => FfiSyncCloseReason::NotFound,
+                CloseCode::CodeTaken => FfiSyncCloseReason::CodeTaken,
+                CloseCode::RoomFull => FfiSyncCloseReason::RoomFull,
+                CloseCode::HostEnded => FfiSyncCloseReason::HostEnded,
+                CloseCode::ConnectionLost => FfiSyncCloseReason::ConnectionLost,
+                CloseCode::BadRequest(msg) => FfiSyncCloseReason::BadRequest { msg },
+                CloseCode::Custom(msg) => FfiSyncCloseReason::Custom { msg },
+            },
+        },
+    }
+}
+
+fn build_sliced_room_state(queue: Vec<FfiTrack>, index: u32, vid: String, pos_ms: u64, playing: bool) -> Result<(RoomState, u32), FfiError> {
+    if !vid.is_empty() && !jam::is_video_id(&vid) {
+        return Err(FfiError::Internal { msg: "invalid YouTube video ID".into() });
+    }
+    let mut sanitized = Vec::with_capacity(queue.len());
+    let mut mapped_index = 0usize;
+    let raw_index = index as usize;
+    for (i, t) in queue.into_iter().enumerate() {
+        if let Some(clean) = from_ffi_track(t) {
+            if i == raw_index {
+                mapped_index = sanitized.len();
+            }
+            sanitized.push(clean);
+        }
+    }
+    if sanitized.is_empty() {
+        let state = RoomState {
+            queue: Vec::new(),
+            index: 0,
+            vid: String::new(),
+            pos: pos_ms,
+            playing: false,
+            guest_waiting: GuestCap::default(),
+            ..Default::default()
+        };
+        return Ok((state, 0));
+    }
+    let clamped_index = mapped_index.min(sanitized.len() - 1);
+    let from = clamped_index.saturating_sub(SYNC_QUEUE_BEFORE);
+    let to = (clamped_index + SYNC_QUEUE_AFTER).min(sanitized.len()).max(from);
+    let sliced = sanitized.drain(from..to).collect();
+    let rel_index = clamped_index.saturating_sub(from);
+    let state = RoomState {
+        queue: sliced,
+        index: rel_index,
+        vid,
+        pos: pos_ms,
+        playing,
+        guest_waiting: GuestCap::default(),
+        ..Default::default()
+    };
+    Ok((state, from.min(u32::MAX as usize) as u32))
+}
+
+/// Active Listen Together (Sync Play) WebSocket session backed by `ytm-core::jam`.
+#[derive(uniffi::Object)]
+pub struct SyncPlaySession {
+    client: RwLock<Option<JamClient>>,
+    code: String,
+    server_url: String,
+    active: Arc<AtomicBool>,
+    ev_tx: tokio::sync::mpsc::UnboundedSender<Option<FfiSyncEvent>>,
+}
+
+impl SyncPlaySession {
+    fn start(config: JamConfig, listener: Box<dyn SyncPlayListener>) -> Result<Arc<Self>, FfiError> {
+        let rt = runtime()?;
+        let active = Arc::new(AtomicBool::new(true));
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<Option<FfiSyncEvent>>();
+
+        let tx_for_core = ev_tx.clone();
+        let active_for_core = active.clone();
+        let on_event: Arc<dyn Fn(CoreEvent) + Send + Sync> = Arc::new(move |ev| {
+            if !active_for_core.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = tx_for_core.send(Some(to_ffi_event(ev)));
+        });
+
+        let client = JamClient::connect(rt.handle(), config, on_event).map_err(|e| FfiError::Internal { msg: format!("{e:#}") })?;
+        let code = client.code.clone();
+        let server_url = client.server_url().to_owned();
+
+        // Dispatch foreign callbacks sequentially off the Tokio async worker pool so
+        // Kotlin callbacks can safely invoke FFI methods without runtime re-entrancy.
+        let active_for_dispatch = active.clone();
+        rt.spawn_blocking(move || {
+            while let Some(item) = ev_rx.blocking_recv() {
+                let Some(event) = item else { break };
+                if !active_for_dispatch.load(Ordering::Acquire) {
+                    break;
+                }
+                listener.on_event(event);
+            }
+        });
+
+        Ok(Arc::new(Self {
+            client: RwLock::new(Some(client)),
+            code,
+            server_url,
+            active,
+            ev_tx,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl SyncPlaySession {
+    /// Host a new Listen Together room with a random 6-character code.
+    #[uniffi::constructor]
+    pub fn create_room(
+        display_name: String,
+        allow_guest_control: bool,
+        allow_guest_queue: bool,
+        custom_server_url: Option<String>,
+        listener: Box<dyn SyncPlayListener>,
+    ) -> Result<Arc<Self>, FfiError> {
+        let code = jam::new_code();
+        let cfg = JamConfig {
+            code,
+            create: true,
+            name: display_name,
+            server_url: custom_server_url,
+            initial_permissions: Some((allow_guest_control, allow_guest_queue)),
+        };
+        Self::start(cfg, listener)
+    }
+
+    /// Join an existing Listen Together room using a 6-character code or share link.
+    #[uniffi::constructor]
+    pub fn join_room(
+        room_code: String,
+        display_name: String,
+        custom_server_url: Option<String>,
+        listener: Box<dyn SyncPlayListener>,
+    ) -> Result<Arc<Self>, FfiError> {
+        let code = jam::extract_room_code(&room_code).ok_or_else(|| FfiError::Internal {
+            msg: "invalid room code".into(),
+        })?;
+        let cfg = JamConfig {
+            code,
+            create: false,
+            name: display_name,
+            server_url: custom_server_url,
+            initial_permissions: None,
+        };
+        Self::start(cfg, listener)
+    }
+
+    pub fn room_code(&self) -> String {
+        self.code.clone()
+    }
+
+    pub fn share_url(&self) -> String {
+        jam::share_link(&self.code)
+    }
+
+    pub fn server_url(&self) -> String {
+        self.server_url.clone()
+    }
+
+    pub fn clock_offset_ms(&self) -> i64 {
+        self.client
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, JamClient::clock_offset_ms)
+    }
+
+    pub fn rtt_ms(&self) -> Option<i64> {
+        self.client
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(JamClient::rtt_ms)
+    }
+
+    /// Host: broadcast full queue window and playback state. Returns the starting index
+    /// offset in the host's queue (`sent_from`) used to map incoming guest `Jump` requests.
+    pub fn send_state(&self, queue: Vec<FfiTrack>, index: u32, vid: String, pos_ms: u64, playing: bool) -> Result<u32, FfiError> {
+        let (state, sent_from) = build_sliced_room_state(queue, index, vid, pos_ms, playing)?;
+        let guard = self.client.read().unwrap_or_else(|e| e.into_inner());
+        let client = guard.as_ref().ok_or_else(|| FfiError::Internal { msg: "sync session closed".into() })?;
+        client.send_state(&state);
+        Ok(sent_from)
+    }
+
+    /// Host: broadcast lightweight play/pause/seek/heartbeat tick.
+    pub fn send_tick(&self, vid: String, pos_ms: u64, playing: bool) -> Result<(), FfiError> {
+        if !vid.is_empty() && !jam::is_video_id(&vid) {
+            return Err(FfiError::Internal { msg: "invalid YouTube video ID".into() });
+        }
+        let guard = self.client.read().unwrap_or_else(|e| e.into_inner());
+        let client = guard.as_ref().ok_or_else(|| FfiError::Internal { msg: "sync session closed".into() })?;
+        client.send_tick(&Tick { vid, pos: pos_ms, playing });
+        Ok(())
+    }
+
+    /// Host: toggle whether guests can control playback and/or add songs.
+    pub fn set_permissions(&self, allow_guest_control: bool, allow_guest_queue: bool) -> Result<(), FfiError> {
+        let guard = self.client.read().unwrap_or_else(|e| e.into_inner());
+        let client = guard.as_ref().ok_or_else(|| FfiError::Internal { msg: "sync session closed".into() })?;
+        client.set_control(allow_guest_control, allow_guest_queue);
+        Ok(())
+    }
+
+    /// Guest: forward a playback or queue command to the host.
+    pub fn send_guest_command(&self, command: FfiSyncCommand) -> Result<(), FfiError> {
+        let cmd = from_ffi_command(command)?;
+        let guard = self.client.read().unwrap_or_else(|e| e.into_inner());
+        let client = guard.as_ref().ok_or_else(|| FfiError::Internal { msg: "sync session closed".into() })?;
+        client.request(cmd);
+        Ok(())
+    }
+
+    /// Trigger an immediate clock-sync ping burst to refresh RTT & clock offset.
+    pub fn request_resync_ping(&self) -> Result<(), FfiError> {
+        let guard = self.client.read().unwrap_or_else(|e| e.into_inner());
+        let client = guard.as_ref().ok_or_else(|| FfiError::Internal { msg: "sync session closed".into() })?;
+        client.request_clock_sync();
+        Ok(())
+    }
+
+    /// Reconnect immediately (e.g. after switching between Wi-Fi and cellular).
+    pub fn reconnect_now(&self) -> Result<(), FfiError> {
+        let guard = self.client.read().unwrap_or_else(|e| e.into_inner());
+        let client = guard.as_ref().ok_or_else(|| FfiError::Internal { msg: "sync session closed".into() })?;
+        client.reconnect_now();
+        Ok(())
+    }
+
+    /// Gracefully leave the room (`end_room = true` ends the session for all members when host).
+    pub fn leave(&self, end_room: bool) {
+        self.active.store(false, Ordering::Release);
+        let _ = self.ev_tx.send(None);
+        if let Some(client) = self.client.write().unwrap_or_else(|e| e.into_inner()).take() {
+            client.leave_with(end_room);
+        }
+    }
+}
+
+impl Drop for SyncPlaySession {
+    fn drop(&mut self) {
+        self.leave(false);
+    }
+}
+
+/// Extract and normalize a 6-character Listen Together room code from raw code or share link.
+#[uniffi::export]
+pub fn normalize_sync_room_code(input: String) -> Option<String> {
+    jam::extract_room_code(&input)
+}
+
+/// Validate and normalize a custom Listen Together relay URL (`ws://` or `wss://`).
+/// Empty input resolves to the default relay URL.
+#[uniffi::export]
+pub fn validate_sync_server_url(input: String) -> Result<String, FfiError> {
+    jam::normalize_server_url(Some(&input)).map_err(|e| FfiError::Internal { msg: format!("{e:#}") })
+}
+
+/// Returns the default Listen Together relay URL documented in `PRIVACY.md`.
+#[uniffi::export]
+pub fn default_sync_server_url() -> String {
+    jam::DEFAULT_SERVER.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -980,5 +1519,43 @@ mod tests {
         let sum = runtime().unwrap().block_on(async { 2 + 2 });
         assert_eq!(sum, 4);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sync_play_helpers_validate_tracks_codes_and_slicing() {
+        assert_eq!(normalize_sync_room_code("https://grapedjuice.github.io/ytm-rs/jam/?c=ab-c234".into()).as_deref(), Some("ABC234"));
+        assert_eq!(normalize_sync_room_code("bad".into()), None);
+        assert_eq!(default_sync_server_url(), "wss://ytm-rs-jam.grapedjuice.workers.dev");
+        assert_eq!(validate_sync_server_url("https://relay.example.com/".into()).unwrap(), "wss://relay.example.com");
+        assert!(validate_sync_server_url("ftp://evil.example".into()).is_err());
+
+        let make_track = |i: usize| FfiTrack {
+            id: format!("vid00000{:03}", i),
+            title: format!("Song {i}"),
+            artists: vec!["Artist".into()],
+            artist_line: "Artist".into(),
+            artist_browse_id: Some("UC123".into()),
+            album: Some("Album".into()),
+            duration_secs: Some(180),
+            thumbnail_url: Some("https://lh3.googleusercontent.com/cover=w544-h544-l90-rj".into()),
+            explicit: false,
+        };
+        let queue: Vec<FfiTrack> = (0..150).map(make_track).collect();
+        let (state, sent_from) = build_sliced_room_state(queue, 35, "vid00000035".into(), 12_345, true).unwrap();
+        assert_eq!(sent_from, 15);
+        assert_eq!(state.index, 20);
+        assert_eq!(state.queue.len(), 120);
+        assert_eq!(state.queue[state.index].id, "vid00000035");
+        assert!(state.checked().is_some());
+
+        // Non-YouTube thumbnail URL is stripped, while invalid video ID is rejected.
+        let mut bad_thumb = make_track(1);
+        bad_thumb.thumbnail_url = Some("https://evil.example/tracker.png".into());
+        let cleaned = from_ffi_track(bad_thumb).unwrap();
+        assert!(cleaned.thumbs.is_empty());
+
+        let mut bad_id = make_track(1);
+        bad_id.id = "../escape".into();
+        assert!(from_ffi_track(bad_id).is_none());
     }
 }

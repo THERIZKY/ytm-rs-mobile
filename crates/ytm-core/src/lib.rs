@@ -7,6 +7,7 @@
 pub mod i18n;
 pub mod client;
 pub mod innertube;
+pub mod jam;
 pub mod locale;
 pub mod lyrics;
 pub mod lyrics_cache;

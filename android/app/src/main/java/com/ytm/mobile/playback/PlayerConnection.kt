@@ -129,6 +129,10 @@ class PlayerConnection(context: Context) {
     fun playQueueIndex(index: Int) {
         val tracks = PlaybackQueueStore.state.value.tracks
         if (index !in tracks.indices) return
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestJumpToIndex(index)
+            return
+        }
         _positionMs.value = 0L
         if (controller != null) {
             sendPlayIndex(index)
@@ -138,6 +142,10 @@ class PlayerConnection(context: Context) {
     }
 
     fun togglePlayPause() {
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestTogglePlayPause()
+            return
+        }
         val c = controller ?: return
         if (c.isPlaying) {
             c.pause()
@@ -173,15 +181,37 @@ class PlayerConnection(context: Context) {
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestSeekTo(clamped)
+            return
+        }
         controller?.seekTo(clamped)
         _positionMs.value = clamped
     }
 
+    fun seekByDelta(deltaMs: Long) {
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestSeekByDelta(deltaMs)
+            return
+        }
+        val c = controller ?: return
+        val args = Bundle().apply { putLong(PlaybackCommands.EXTRA_DELTA_MS, deltaMs) }
+        c.sendCustomCommand(SessionCommand(PlaybackCommands.ACTION_SEEK_BY_DELTA, Bundle.EMPTY), args)
+    }
+
     fun skipToNext() {
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestSkipNext()
+            return
+        }
         controller?.seekToNext()
     }
 
     fun skipToPrevious() {
+        if (SyncPlayManager.isGuestActive) {
+            SyncPlayManager.requestGuestSkipPrevious()
+            return
+        }
         controller?.seekToPrevious()
     }
 

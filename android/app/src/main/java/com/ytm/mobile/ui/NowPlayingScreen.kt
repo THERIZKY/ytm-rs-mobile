@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -112,6 +114,7 @@ import coil.compose.AsyncImage
 import com.ytm.mobile.ffi.FfiTrack
 import com.ytm.mobile.playback.QueueState
 import com.ytm.mobile.playback.SleepTimerState
+import com.ytm.mobile.playback.SyncPlayUiState
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
 import kotlinx.coroutines.flow.StateFlow
@@ -147,6 +150,7 @@ fun NowPlayingScreen(
     isDownloaded: Boolean,
     downloadProgress: Float?,
     sleepTimerFlow: StateFlow<SleepTimerState>,
+    syncPlayStateFlow: StateFlow<SyncPlayUiState>,
     hasLyrics: Boolean,
     isDrawerExpandedState: Boolean,
     drawerTab: Int,
@@ -164,10 +168,12 @@ fun NowPlayingScreen(
     onCancelDownloadClick: () -> Unit,
     onRemoveDownloadClick: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onOpenSyncPlay: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onOpenTrackMenu: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
+    onSeekByDelta: (Long) -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onShuffleQueue: () -> Unit,
@@ -405,6 +411,7 @@ fun NowPlayingScreen(
                     isDownloaded = isDownloaded,
                     downloadProgress = downloadProgress,
                     sleepTimerFlow = sleepTimerFlow,
+                    syncPlayStateFlow = syncPlayStateFlow,
                     hasLyrics = hasLyrics,
                     onDismiss = onDismiss,
                     onOpenLyrics = { onOpenDrawerTab(1) },
@@ -413,10 +420,12 @@ fun NowPlayingScreen(
                     onCancelDownloadClick = onCancelDownloadClick,
                     onRemoveDownloadClick = onRemoveDownloadClick,
                     onOpenSleepTimer = onOpenSleepTimer,
+                    onOpenSyncPlay = onOpenSyncPlay,
                     onSaveToPlaylist = onSaveToPlaylist,
                     onOpenTrackMenu = onOpenTrackMenu,
                     onTogglePlayPause = onTogglePlayPause,
                     onSeekTo = onSeekTo,
+                    onSeekByDelta = onSeekByDelta,
                     onSkipPrevious = onSkipPrevious,
                     onSkipNext = onSkipNext,
                     onShuffleQueue = onShuffleQueue,
@@ -834,6 +843,7 @@ private fun PlayerMainContent(
     isDownloaded: Boolean,
     downloadProgress: Float?,
     sleepTimerFlow: StateFlow<SleepTimerState>,
+    syncPlayStateFlow: StateFlow<SyncPlayUiState>,
     hasLyrics: Boolean,
     onDismiss: () -> Unit,
     onOpenLyrics: () -> Unit,
@@ -842,10 +852,12 @@ private fun PlayerMainContent(
     onCancelDownloadClick: () -> Unit,
     onRemoveDownloadClick: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onOpenSyncPlay: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onOpenTrackMenu: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
+    onSeekByDelta: (Long) -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onShuffleQueue: () -> Unit,
@@ -943,10 +955,10 @@ private fun PlayerMainContent(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            IconButton(onClick = {}) {
+            IconButton(onClick = onOpenSyncPlay) {
                 Icon(
                     imageVector = Icons.Rounded.Cast,
-                    contentDescription = tr("mobile-cast"),
+                    contentDescription = tr("nav-listen-together"),
                     tint = YtmColors.White,
                     modifier = Modifier.size(21.dp),
                 )
@@ -969,11 +981,23 @@ private fun PlayerMainContent(
             }
         }
 
-        // Isolated Sleep Timer countdown badge (only this tiny leaf recomposes every 500ms)
-        SleepTimerBanner(
-            sleepTimerFlow = sleepTimerFlow,
-            onOpenSleepTimer = onOpenSleepTimer,
-        )
+        // Isolated Sleep Timer & live Sync Play status badges (zero parent recomposition)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SyncPlayStatusPill(
+                syncStateFlow = syncPlayStateFlow,
+                onClick = onOpenSyncPlay,
+            )
+            SleepTimerBanner(
+                sleepTimerFlow = sleepTimerFlow,
+                onOpenSleepTimer = onOpenSleepTimer,
+            )
+        }
 
         // Large centered square album artwork
         Box(
@@ -990,7 +1014,15 @@ private fun PlayerMainContent(
                     .scale(artworkScale)
                     .shadow(20.dp, RoundedCornerShape(12.dp))
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1F1F1F)),
+                    .background(Color(0xFF1F1F1F))
+                    .pointerInput(onSeekByDelta) {
+                        detectTapGestures(
+                            onDoubleTap = { offset ->
+                                val deltaMs = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                                onSeekByDelta(deltaMs)
+                            },
+                        )
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1226,6 +1258,11 @@ private fun PlayerMainContent(
                 sleepTimerFlow = sleepTimerFlow,
                 onOpenSleepTimer = onOpenSleepTimer,
             )
+
+            SyncPlayActionPill(
+                syncStateFlow = syncPlayStateFlow,
+                onClick = onOpenSyncPlay,
+            )
         }
 
         Spacer(modifier = Modifier.height(18.dp))
@@ -1235,6 +1272,7 @@ private fun PlayerMainContent(
             positionMsFlow = positionMsFlow,
             durationMs = durationMs,
             onSeekTo = onSeekTo,
+            onSeekByDelta = onSeekByDelta,
             modifier = Modifier.padding(horizontal = 24.dp),
         )
 
@@ -1367,35 +1405,28 @@ private fun SleepTimerBanner(
         SleepTimerState.EndOfTrack -> "${tr("player-sleep-timer")} • ${tr("player-sleep-song-end")}"
         SleepTimerState.Off -> ""
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 2.dp),
-        contentAlignment = Alignment.Center,
+    Surface(
+        onClick = onOpenSleepTimer,
+        shape = RoundedCornerShape(50),
+        color = Color(0x36000000),
     ) {
-        Surface(
-            onClick = onOpenSleepTimer,
-            shape = RoundedCornerShape(50),
-            color = Color(0x36000000),
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Bedtime,
-                    contentDescription = null,
-                    tint = YtmColors.White,
-                    modifier = Modifier.size(14.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = timerLabel,
-                    color = YtmColors.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Bedtime,
+                contentDescription = null,
+                tint = YtmColors.White,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = timerLabel,
+                color = YtmColors.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -1448,6 +1479,7 @@ fun YtmSeekBar(
     positionMsFlow: StateFlow<Long>,
     durationMs: Long,
     onSeekTo: (Long) -> Unit,
+    onSeekByDelta: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val positionMs by positionMsFlow.collectAsStateWithLifecycle()
@@ -1543,6 +1575,7 @@ fun YtmSeekBar(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = formatDurationMs(displayedPositionMs),
@@ -1550,6 +1583,35 @@ fun YtmSeekBar(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
+            if (onSeekByDelta != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { onSeekByDelta(-10_000L) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Replay10,
+                            contentDescription = tr("mobile-sync-seek-back-10"),
+                            tint = Color(0xCCFFFFFF),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { onSeekByDelta(10_000L) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Forward10,
+                            contentDescription = tr("mobile-sync-seek-forward-10"),
+                            tint = Color(0xCCFFFFFF),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
             Text(
                 text = formatDurationMs(durationMs),
                 color = Color(0xB3FFFFFF),

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ytm.mobile.ffi.FfiTrack
+import com.ytm.mobile.playback.SyncPlayUiState
 import com.ytm.mobile.ui.theme.AlbumColors
 import com.ytm.mobile.ui.theme.YtmColors
 import kotlinx.coroutines.flow.StateFlow
@@ -56,7 +57,9 @@ fun MiniPlayerBar(
     isLoading: Boolean,
     positionMsFlow: StateFlow<Long>,
     durationMs: Long,
+    syncPlayStateFlow: StateFlow<SyncPlayUiState>,
     onExpand: () -> Unit,
+    onOpenSyncPlay: () -> Unit,
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -115,14 +118,10 @@ fun MiniPlayerBar(
                     )
                 }
 
-                IconButton(onClick = onExpand) {
-                    Icon(
-                        imageVector = Icons.Rounded.Cast,
-                        contentDescription = tr("mobile-cast"),
-                        tint = Color(0xCCFFFFFF),
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
+                MiniPlayerSyncSlot(
+                    syncPlayStateFlow = syncPlayStateFlow,
+                    onOpenSyncPlay = onOpenSyncPlay,
+                )
 
                 IconButton(
                     onClick = onTogglePlayPause,
@@ -180,14 +179,30 @@ private fun MiniPlayerProgressLine(
         } else {
             0f
         }
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp),
-            color = YtmColors.White,
-            trackColor = Color(0x24FFFFFF),
-            drawStopIndicator = {},
+    }
+}
+
+@Composable
+private fun MiniPlayerSyncSlot(
+    syncPlayStateFlow: StateFlow<SyncPlayUiState>,
+    onOpenSyncPlay: () -> Unit,
+) {
+    val syncState by syncPlayStateFlow.collectAsStateWithLifecycle()
+    if (syncState.isActive) {
+        SyncPlayStatusPill(
+            syncStateFlow = syncPlayStateFlow,
+            onClick = onOpenSyncPlay,
+            compact = true,
+            modifier = Modifier.padding(end = 2.dp),
         )
+    } else {
+        IconButton(onClick = onOpenSyncPlay) {
+            Icon(
+                imageVector = Icons.Rounded.Cast,
+                contentDescription = tr("nav-listen-together"),
+                tint = Color(0xCCFFFFFF),
+                modifier = Modifier.size(21.dp),
+            )
+        }
     }
 }

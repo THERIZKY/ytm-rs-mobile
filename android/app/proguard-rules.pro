@@ -5,6 +5,16 @@
 -keep class * implements com.sun.jna.** { *; }
 -keep class uniffi.** { *; }
 -keep class com.ytm.mobile.ffi.** { *; }
+-keep interface com.ytm.mobile.ffi.SyncPlayListener { *; }
+-keep class * implements com.ytm.mobile.ffi.SyncPlayListener { *; }
+-keep class com.ytm.mobile.playback.SyncPlayManager { *; }
+-keep class com.ytm.mobile.playback.SyncPlayManager$* { *; }
+-keep class com.ytm.mobile.playback.SyncConnectionStatus { *; }
+-keep class com.ytm.mobile.playback.SyncMemberUi { *; }
+-keep class com.ytm.mobile.playback.SyncFeedbackMessage { *; }
+-keep class com.ytm.mobile.playback.SyncPlayUiState { *; }
+-keep class com.ytm.mobile.playback.SyncPlayMetrics { *; }
+-keep class com.ytm.mobile.playback.SyncPlaybackBridge { *; }
 -keepclassmembers class * extends com.sun.jna.Structure {
     public <fields>;
     public <init>(...);

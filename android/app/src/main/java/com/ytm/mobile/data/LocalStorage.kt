@@ -60,6 +60,10 @@ data class AppSettings(
     val bassBoostStrength: Int = 0,
     /** `"system"` follows the device locale, or an explicit `/locales` folder code such as `"en-US"`, `"id-ID"`, `"ja-JP"`. */
     val appLanguage: String = LocalStorage.SYSTEM_LANGUAGE_CODE,
+    /** Temporary display name shown to peers in Listen Together rooms (local-only, editable/clearable). */
+    val syncDisplayName: String = "",
+    /** Custom Sync Play relay server URL (`ws://` or `wss://`). Blank uses the default ytm-rs relay. */
+    val customSyncServerUrl: String = "",
 )
 
 @Immutable
@@ -121,6 +125,8 @@ class LocalStorage(context: Context) {
             equalizerBandLevelsMb = decodeIntList(prefs[KEY_EQ_BAND_LEVELS]),
             bassBoostStrength = (prefs[KEY_BASS_BOOST_STRENGTH] ?: 0).coerceIn(0, 1000),
             appLanguage = prefs[KEY_APP_LANGUAGE]?.takeIf { it.isNotBlank() } ?: SYSTEM_LANGUAGE_CODE,
+            syncDisplayName = prefs[KEY_SYNC_DISPLAY_NAME].orEmpty(),
+            customSyncServerUrl = prefs[KEY_SYNC_SERVER_URL].orEmpty(),
         )
     }
 
@@ -349,6 +355,24 @@ class LocalStorage(context: Context) {
         }
     }
 
+    suspend fun setSyncDisplayName(rawName: String) {
+        val cleaned = rawName.filterNot { it.isISOControl() }.trim().take(32)
+        dataStore.edit { prefs ->
+            prefs[KEY_SYNC_DISPLAY_NAME] = cleaned
+        }
+    }
+
+    suspend fun setCustomSyncServerUrl(rawUrl: String) {
+        val cleaned = rawUrl.trim()
+        dataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(KEY_SYNC_SERVER_URL)
+            } else {
+                prefs[KEY_SYNC_SERVER_URL] = cleaned
+            }
+        }
+    }
+
     companion object {
         const val SYSTEM_LANGUAGE_CODE = "system"
 
@@ -367,6 +391,8 @@ class LocalStorage(context: Context) {
         private val KEY_EQ_BAND_LEVELS = stringPreferencesKey("settings_eq_band_levels")
         private val KEY_BASS_BOOST_STRENGTH = intPreferencesKey("settings_bass_boost_strength")
         private val KEY_APP_LANGUAGE = stringPreferencesKey("settings_app_language")
+        private val KEY_SYNC_DISPLAY_NAME = stringPreferencesKey("settings_sync_display_name")
+        private val KEY_SYNC_SERVER_URL = stringPreferencesKey("settings_sync_server_url")
 
         private const val MAX_SEARCH_HISTORY = 20
         private const val MAX_RECENT_TRACKS = 24
